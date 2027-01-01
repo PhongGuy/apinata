@@ -204,9 +204,10 @@ goes back to it, a new file is removed, and your version goes to the system
 trash. Undo on the notice that follows puts your version back. When there is no
 trash, or the file's staged version differs from the one on disk, the question
 says the discard cannot be undone and no Undo is offered. A file with unsaved
-edits in a tab, with edits held back, with a secret in a request or settings that is
-not stored yet or with conflicts is left alone, and so is a new or renamed file when
-there is no trash to keep it in. When the trash cannot take a file, nothing is discarded.
+edits or text still typed in a box of its tab, with edits held back, with a secret in
+a request or settings that is not stored yet or with conflicts is left alone, and so
+is a new or renamed file when there is no trash to keep it in. When the trash cannot
+take a file, nothing is discarded.
 
 ### Search
 
@@ -1280,7 +1281,8 @@ settings, which ask again; `Fetch again` also loads the description anew. A
 link to this computer (`localhost` or a loopback address such as `127.0.0.1` or
 `[::1]`) is fetched without asking, and so is one you typed into the settings
 once you press Enter, leave the box, save or press `Fetch again`; text still
-being typed is not used.
+being typed is not used. Where your team gives you read-only access, the link
+stays in the box and nothing is fetched from it.
 The app remembers a typed link's address for later sessions only once you save
 the settings with that link, which also replaces an earlier never; a link you
 discard is not remembered. The Contract part lists these answers under
@@ -2755,8 +2757,8 @@ from remote and Push to remote. A branch that is not on the remote yet offers
 Publish to followed by the remote's name instead.
 
 Switch and Pull wait until your unsaved work is saved or discarded. When it is a
-secret in a request or settings that is not stored yet, or edits held back because a
-file changed on disk, the dialog names the item.
+secret in a request or settings that is not stored yet, edits held back because a
+file changed on disk, or text still typed in a box, the dialog names the item.
 
 Each local branch in Switch branch, except the current one, has a delete
 button, and Delete or Backspace on a focused row does the same. It asks first;
@@ -2786,16 +2788,23 @@ its banner. A folder that cannot be read is listed too, with Show in file manage
 
 When a file that changed on disk is reloaded while you type in it, the app holds
 those edits back and shows a banner with Apply mine and Discard. Saving does not
-answer it: the edits stay until you choose. A dot on a tab or a sidebar row means
-something there is not saved yet: an edit, edits held back, or a secret that has not
-reached the keychain or `.env`. Closing asks about edits, about secrets of requests
-and settings, and about text still typed in a message title, a tag or a method. A
-secret typed in an environment is stored first; if that fails, the close stops once
-and says why, or the question for other unsaved work mentions it. A new request you
-never saved is kept for next time when you close the window, unless it has a secret
-that is not stored. Save all saves what it can and keeps the window open when edits
-are still held back or a secret could not be stored; an environment's secret keeps it
-open once.
+answer it: the edits stay until you choose.
+
+A dot on a tab or a sidebar row means something there is not saved yet: an edit,
+edits held back, text still typed in a box, or a secret that has not reached the
+keychain or `.env`. On a collection's row it stands for the collection's settings.
+Some boxes keep what you type until you press Enter, leave them or save: the title of
+a message or call, a tag, a custom method, an OAuth 2.0 secret, the proxy password, a
+certificate's passphrase and the link to an API description. The dot shows from the
+first key you type there.
+
+Closing asks about edits, about secrets of requests and settings, and about text still
+typed in one of those boxes; Cancel leaves the text where it is. A secret typed in an
+environment is stored first; if that fails, the close stops once and says why, or the
+question for other unsaved work mentions it. A new request you never saved is kept for
+next time when you close the window, unless it has a secret that is not stored. Save all
+saves what it can and keeps the window open when edits are still held back or a secret
+could not be stored; an environment's secret keeps it open once.
 
 Drag requests and folders in the sidebar to arrange them. A line or a filled row
 shows where the item lands. Near the top or bottom edge of the list, hold the drag
@@ -2807,14 +2816,14 @@ collection's top level. Escape
 cancels the drag, and so does hiding the sidebar or switching to another window.
 
 Delete in the sidebar moves the selected items to the system trash, and Undo on the
-notice that follows, or in Recent notices, puts them back. When unsaved edits would go
-with an item, the app asks first, even when the filter hides them: Undo brings the
-item back, but not those edits. Where there is no trash, the question first says the
-delete is permanent, and Cancel is its default, so a stray Enter keeps the files. On
-Windows, an item the Recycle Bin can never hold, such as one on a network drive or one
-that is too large, stays where it is, and the app asks whether to delete it for good.
-Cancel is the default there too, and a permanent delete has no Undo. Any other refusal
-leaves the item in place and the notice says why.
+notice that follows, or in Recent notices, puts them back. When unsaved edits or text
+still typed in a box would go with an item, the app asks first, even when the filter
+hides the item: Undo brings the item back, but not that work. Where there is no
+trash, the question first says the delete is permanent, and Cancel is its default, so a
+stray Enter keeps the files. On Windows, an item the Recycle Bin can never hold, such as
+one on a network drive or one that is too large, stays where it is, and the app asks
+whether to delete it for good. Cancel is the default there too, and a permanent delete
+has no Undo. Any other refusal leaves the item in place and the notice says why.
 
 An item cannot come back while something is in its way: another file has its name, or
 its folder is gone, is a link now or cannot be opened. It then stays in the trash, and
@@ -3189,6 +3198,10 @@ on purpose, commit it by hand with `git add -f`.
 In a team collection the app tells git on this computer to ignore every `.env`,
 in `.git/info/exclude`. Saving a secret there therefore doesn't change
 `.gitignore`, and your teammates don't get that rule from you.
+
+With read-only access, the app takes no edits. Text typed in a box that waits for
+Enter, such as a tag or a secret, stays there and the dot stays with it. Save it once
+you are allowed to edit, or drop it with Discard changes or by closing the tab.
 
 With read-only access, files you changed hold back updates. Discard in the Team
 sync dialog undoes your edits and deletes your new files, without the trash. It
