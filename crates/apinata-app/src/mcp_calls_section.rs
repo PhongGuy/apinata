@@ -4,11 +4,12 @@
 
 use apinata_core::McpCall;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Div, Entity, EventEmitter, Subscription, TestSupportExt, Window, div};
+use gpui_kit::{App, Div, Entity, EventEmitter, Subscription, TestSupportExt, Window, div};
 
+use crate::held_text;
 use crate::hidden_tokens::HiddenTokens as _;
 use crate::mcp_calls;
 use crate::mcp_list_ui::{cancel_button, empty_line, list_column, pick_row};
@@ -23,6 +24,9 @@ pub struct McpCallsSection {
     title: Entity<InputState>,
     // The call index and title the title field was last filled from.
     title_shown: Option<(usize, String)>,
+    // The field's text as last put there or sent from it, which can differ from the title
+    // stored; only text that differs from this was typed.
+    title_box: String,
     _subs: Vec<Subscription>,
 }
 
@@ -52,17 +56,22 @@ impl McpCallsSection {
         // the field loses focus, never per keystroke.
         let subs = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
-            cx.subscribe(&title, |this, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+            held_text::watch(
+                &title,
+                window,
+                cx,
+                Self::holds_title,
+                |this: &mut Self, _, _, cx| {
                     this.commit_title(cx);
-                }
-            }),
+                },
+            ),
         ];
         McpCallsSection {
             model,
             calls: Vec::new(),
             title,
             title_shown: None,
+            title_box: String::new(),
             _subs: subs,
         }
     }
@@ -74,26 +83,60 @@ impl McpCallsSection {
         if let Some(shown) = &shown
             && self.title_shown.as_ref() != Some(shown)
         {
-            ui::sync_input_text(&self.title, &shown.1, window, cx);
+            self.title_box = ui::fill_input(&self.title, &shown.1, window, cx);
         }
         self.title_shown = shown;
         cx.notify();
     }
 
-    // Renames the call the field was filled from, while it still holds that title, so a
-    // commit that lands after the list moved on never retitles another call.
-    fn commit_title(&mut self, cx: &mut Context<Self>) {
-        let Some((index, title)) = self.title_shown.clone() else {
-            return;
-        };
-        let text = self.title.read(cx).value().to_string();
-        let same = self.calls.get(index).is_some_and(|c| c.title == title);
-        if same && text != title {
-            // The field now stands for the title sent, so its echo leaves later typing alone.
-            let next = mcp_calls::rename(&self.calls, index, &text);
-            self.title_shown = Some((index, next[index].title.clone()));
+    /// Whether the title field holds text that would retitle its call and is not sent yet.
+    pub fn holds_title(&self, cx: &App) -> bool {
+        self.retitled(cx).is_some()
+    }
+
+    /// Takes the title typed as sent and returns the call's index and the text, for the caller
+    /// to send ahead of a save; `None` when the field holds nothing new. The field keeps its
+    /// text and caret.
+    pub fn take_title(&mut self, cx: &mut Context<Self>) -> Option<(usize, String)> {
+        let (index, next) = self.retitled(cx)?;
+        self.title_shown = Some((index, next[index].title.clone()));
+        self.title_box = self.title.read(cx).value().to_string();
+        self.calls = next;
+        cx.notify();
+        Some((index, self.title_box.clone()))
+    }
+
+    /// Puts the call's title back in the field, dropping text typed but not sent.
+    pub fn discard_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, title)) = &self.title_shown {
+            self.title_box = ui::fill_input(&self.title, title, window, cx);
+            cx.notify();
+        }
+    }
+
+    // The call the field was filled from and the list with it retitled as typed, when that
+    // changes anything. It must still have the title it had then, so text left over after the
+    // list moved on never retitles another call.
+    fn retitled(&self, cx: &App) -> Option<(usize, Vec<McpCall>)> {
+        let (index, title) = self.title_shown.as_ref()?;
+        let text = self.title.read(cx).value();
+        if text.as_ref() == self.title_box || self.calls.get(*index)?.title != *title {
+            return None;
+        }
+        let next = mcp_calls::rename(&self.calls, *index, &text);
+        (next[*index].title != *title).then_some((*index, next))
+    }
+
+    // Sends the title typed. False when the folder takes no edits and the field keeps the title:
+    // the caller must then not show another call in its place.
+    fn commit_title(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.holds_title(cx) && held_text::refused(cx) {
+            return false;
+        }
+        if let Some((index, text)) = self.take_title(cx) {
             cx.emit(McpCallsEvent::Rename(index, text));
         }
+        true
     }
 
     // Save arguments as call, enabled once a tool is picked.
@@ -110,7 +153,9 @@ impl McpCallsSection {
             })
             .lock(!picked, cx)
             .on_click(cx.listener(|this, _, _, cx| {
-                this.commit_title(cx);
+                if !this.commit_title(cx) {
+                    return;
+                }
                 cx.emit(McpCallsEvent::Save);
             }))
     }
@@ -143,7 +188,9 @@ impl McpCallsSection {
             .small()
             .label("Delete")
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.commit_title(cx);
+                if !this.commit_title(cx) {
+                    return;
+                }
                 cx.emit(McpCallsEvent::Delete(index));
             }));
         v_flex()
@@ -205,7 +252,9 @@ impl Render for McpCallsSection {
                     &c.title,
                     selected == Some(ix),
                     cx.listener(move |this, _, _, cx| {
-                        this.commit_title(cx);
+                        if !this.commit_title(cx) {
+                            return;
+                        }
                         cx.emit(McpCallsEvent::Select(ix));
                     }),
                     cx,

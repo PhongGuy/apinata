@@ -1573,19 +1573,13 @@ impl Workspace {
                 | Command::Tree(TreeOp::DiscardDraft { .. })
         );
         if held && !drops && self.is_team_read_only(root) {
-            // Autosaves say so once per loop; an action the user picked says so every time.
             let picked = matches!(
                 command,
                 Command::Replace { .. }
                     | Command::ConvertKind { .. }
                     | Command::ImportEnvironment { .. }
             );
-            let team = self.entry_mut(root).and_then(|e| e.team.as_mut())?;
-            if !std::mem::replace(&mut team.told_read_only, true) || picked {
-                cx.emit(WorkspaceEvent::TeamReadOnly {
-                    root: root.to_path_buf(),
-                });
-            }
+            self.tell_read_only(root, picked, cx);
             return None;
         }
         let model = self.entry(root)?.model.clone();
@@ -1659,6 +1653,28 @@ impl Workspace {
         }
         self.check_busy(root, cx);
         Some(id)
+    }
+
+    /// Whether the folder at `root` takes no edits now: a branch switch holds it, or the team
+    /// has it read-only, which is told as for an edit refused there.
+    pub fn refuses_edits(&mut self, root: &Path, cx: &mut Context<Self>) -> bool {
+        let locked = self.is_team_read_only(root);
+        if locked {
+            self.tell_read_only(root, false, cx);
+        }
+        locked || self.is_switching(root)
+    }
+
+    // Autosaves and typing say so once per loop; an action the user `picked` says so every time.
+    fn tell_read_only(&mut self, root: &Path, picked: bool, cx: &mut Context<Self>) {
+        let Some(team) = self.entry_mut(root).and_then(|e| e.team.as_mut()) else {
+            return;
+        };
+        if !std::mem::replace(&mut team.told_read_only, true) || picked {
+            cx.emit(WorkspaceEvent::TeamReadOnly {
+                root: root.to_path_buf(),
+            });
+        }
     }
 
     /// Writes the draft at `draft` of the collection `from` into `target` as the request `name`
@@ -2218,7 +2234,8 @@ impl Workspace {
 
     /// The unsaved work of every open collection, or only of the one at `only`, in open
     /// order: the unsaved targets of its latest snapshot and commands not yet applied. A draft
-    /// kept whole for after restart is left out, and so is a collection with neither.
+    /// kept whole for after restart is left out unless text is being typed in it, which its store
+    /// does not have, and so is a collection with neither.
     pub fn unsaved(&self, only: Option<&Path>, cx: &App) -> Vec<Unsaved> {
         let only = only.map(absolute);
         self.collections
@@ -2228,7 +2245,7 @@ impl Workspace {
                 let model = c.model.read(cx);
                 let targets = model.snapshot().map_or_else(Vec::new, |s| {
                     let mut targets = s.unsaved_targets();
-                    targets.retain(|t| !self.kept_draft(&c.root, s, t, cx));
+                    targets.retain(|t| s.typing.contains(t) || !self.kept_draft(&c.root, s, t, cx));
                     targets
                 });
                 let pending = model.pending();
@@ -2257,33 +2274,43 @@ impl Workspace {
     }
 
     /// What keeps the collection at `root` from being switched or pulled, with the item and its
-    /// name. A changed document or a command not applied yet comes before the other two, but a
-    /// draft with a held secret counts as `Secret`. A command alone names the collection.
+    /// name. A changed document or a command not applied yet comes first and text still being
+    /// typed last, but a draft with a held secret counts as `Secret`, and one its store keeps
+    /// waits for its typed text alone. A command alone names the collection. A reload or a
+    /// question not answered yet holds no work and keeps nothing waiting.
     pub fn waiting(&self, root: &Path, cx: &App) -> Option<(Waiting, Target, String)> {
         let unsaved = self.unsaved(Some(root), cx).pop()?;
+        let pending = self.entry(root)?.model.read(cx).pending_work();
+        if unsaved.targets.is_empty() && pending == 0 {
+            return None;
+        }
         let snapshot = self.snapshot(root, cx);
-        // A draft always reads as changed, so its secret has to be looked for first.
+        // A draft always reads as changed, so what else it waits for has to be looked for first.
         let why = |target: &Target| {
             let s = snapshot.as_deref()?;
             let draft = matches!(target, Target::Request(item) if item.is_draft());
             if draft && s.holds_any_secret(target) {
                 Some(Waiting::Secret)
+            } else if self.kept_draft(&unsaved.root, s, target, cx) {
+                // Only text typed in it brings a kept draft among the unsaved ones.
+                Some(Waiting::Typing)
             } else {
                 s.waiting(target)
             }
         };
         let (why, target) = (unsaved.targets.into_iter())
             .filter_map(|t| Some((why(&t)?, t)))
-            .min_by_key(|(why, _)| *why != Waiting::Edits)
-            .filter(|(why, _)| *why == Waiting::Edits || unsaved.pending == 0)
+            .min_by_key(|(why, _)| (*why != Waiting::Edits, *why == Waiting::Typing))
+            .filter(|(why, _)| *why == Waiting::Edits || pending == 0)
             .unwrap_or((Waiting::Edits, Target::Collection));
         let name = target_name(&unsaved.root, snapshot.as_deref(), &target);
         Some((why, target, name))
     }
 
     /// Whether a document of the collection at `root` has unsaved edits, kept drafts aside, or
-    /// a command is not applied yet. Held edits and unstored secrets do not count, so only a
-    /// step that keeps both, the update from a link, may ask this instead of [`Self::unsaved`].
+    /// a command is not applied yet. Held edits, unstored secrets and text still typed in a box do
+    /// not count, so only the update from a link may ask this instead of [`Self::unsaved`]: it
+    /// keeps the first two, and typed text unless it changes that very field.
     pub fn has_unsaved_files(&self, root: &Path, cx: &App) -> bool {
         let Some(entry) = self.entry(root) else {
             return false;
@@ -2313,6 +2340,15 @@ impl Workspace {
                     .collect::<Vec<_>>()
             })
             .collect()
+    }
+
+    /// Whether the draft `target` of the collection at `root` is unsaved and its store lacks part
+    /// of it, text still typed in a box aside; false when no snapshot shows it.
+    pub(crate) fn loses_draft(&self, root: &Path, target: &Target, cx: &App) -> bool {
+        self.snapshot(root, cx).is_some_and(|s| {
+            (s.waiting(target)).is_some_and(|why| why != Waiting::Typing)
+                && !self.kept_draft(root, &s, target, cx)
+        })
     }
 
     // Whether the draft store keeps all of the draft `target`. It never keeps a typed secret, not
@@ -2990,6 +3026,23 @@ impl Workspace {
         self.entry(root).map_or_else(Vec::new, |c| {
             c.model.read(cx).targets_in_flight().cloned().collect()
         })
+    }
+
+    /// Takes every target whose boxes hold text now, over all open collections, in place of the
+    /// ones before. Readers are told only of a collection whose snapshot changed with it.
+    pub fn set_typing(&mut self, typing: Vec<(PathBuf, Target)>, cx: &mut Context<Self>) {
+        let mut by_root: HashMap<PathBuf, HashSet<Target>> = HashMap::new();
+        for (root, target) in typing {
+            by_root.entry(absolute(&root)).or_default().insert(target);
+        }
+        for entry in &self.collections {
+            let typing = by_root.remove(&entry.root).unwrap_or_default();
+            entry.model.update(cx, |m, cx| {
+                if m.set_typing(typing) {
+                    cx.notify();
+                }
+            });
+        }
     }
 
     /// Sets how collections are watched and restarts every watcher with it; `None` stops

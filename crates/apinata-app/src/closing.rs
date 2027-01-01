@@ -114,6 +114,7 @@ pub fn install(
 // The window's close button: true when the platform may close now, false when a prompt or a
 // run's stop flow took over.
 fn request_window_close(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) -> bool {
+    take_in_drafts(&CloseScope::Window, window, cx);
     // Drafts written now are kept for after restart, so they need no prompt.
     draft_store::flush_now(None, cx);
     if prompting(window, cx) {
@@ -135,7 +136,7 @@ fn request_window_close(workspace: &Entity<Workspace>, window: &mut Window, cx: 
     if stop_for_unstored(&CloseScope::Window, window, cx) {
         return false;
     }
-    if unsaved_in(workspace, &CloseScope::Window, window, cx).is_empty() {
+    if unsaved_in(workspace, &CloseScope::Window, cx).is_empty() {
         if runs_in_flight(window, cx).is_empty() {
             if !workspace.read(cx).has_teams() {
                 release_unsent(window, cx);
@@ -401,6 +402,7 @@ pub fn confirm_close_or_keep(
     cx: &mut App,
     kept: impl FnOnce(&mut App) + 'static,
 ) {
+    take_in_drafts(&scope, window, cx);
     if !prompting(window, cx) && actor_behind(&workspace, only(&scope), cx) {
         let (w, s) = (workspace.clone(), scope.clone());
         settle_then(workspace, scope, window, cx, move |window, cx| {
@@ -475,7 +477,7 @@ fn ask_to_close(
         });
         return;
     }
-    let unsaved = unsaved_in(&workspace, &scope, window, cx);
+    let unsaved = unsaved_in(&workspace, &scope, cx);
     // A value refused just now goes with the question when there is one to ask, whose answer is
     // then the last word. Commands still pending alone are no question about it.
     let asks = unsaved
@@ -495,7 +497,7 @@ fn ask_to_close(
         proceed(&workspace, &scope, window, cx, &kept);
         return;
     }
-    let listed = listed_drafts(&workspace, &unsaved, cx);
+    let listed = listed_drafts(&workspace, &unsaved, window, cx);
     let mut detail = unsaved_detail(workspace.read(cx), &unsaved, &scope, cx);
     if let Some(note) = note {
         detail = format!("{detail} {note}");
@@ -615,17 +617,36 @@ fn draft_texts(
         .unwrap_or_default()
 }
 
-// The drafts among `unsaved`, as `(root, item, key)`.
+// Puts the text typed in the boxes of the drafts in `scope` into the drafts, so their store keeps
+// it with the rest. A prompt already open is about what was typed when it opened.
+fn take_in_drafts(scope: &CloseScope, window: &Window, cx: &mut App) {
+    if prompting(window, cx) {
+        return;
+    }
+    if let Some(area) = tab_area(window, cx) {
+        area.update(cx, |a, cx| a.take_in_drafts(only(scope), cx));
+    }
+}
+
+// The drafts among `unsaved` that go when they are not saved, as `(root, item, key)`. One the
+// store keeps is there only for text its box could not send, and stays without that text; a
+// typed secret still takes its draft with it.
 fn listed_drafts(
     workspace: &Entity<Workspace>,
     unsaved: &[Unsaved],
+    window: &Window,
     cx: &App,
 ) -> Vec<(PathBuf, ItemPath, ItemPath)> {
     let w = workspace.read(cx);
+    let area = tab_area(window, cx);
+    let goes = |root: &PathBuf, target: &Target| {
+        w.loses_draft(root, target, cx)
+            || (area.as_ref()).is_some_and(|a| a.read(cx).types_secret(root, target, cx))
+    };
     (unsaved.iter())
         .flat_map(|u| u.targets.iter().map(move |t| (&u.root, t)))
         .filter_map(|(root, target)| match target {
-            Target::Request(item) if item.is_draft() => {
+            Target::Request(item) if item.is_draft() && goes(root, target) => {
                 Some((root.clone(), item.clone(), w.draft_key(root, item)?))
             }
             _ => None,
@@ -715,12 +736,16 @@ fn tab_area(window: &Window, cx: &App) -> Option<Entity<TabArea>> {
     cx.try_global::<TabAreas>()?.0.get(&id)?.upgrade()
 }
 
+/// The tab areas of all open windows.
+pub(crate) fn tab_areas(cx: &App) -> Vec<Entity<TabArea>> {
+    (cx.try_global::<TabAreas>().into_iter())
+        .flat_map(|areas| areas.0.values().filter_map(WeakEntity::upgrade))
+        .collect()
+}
+
 /// Sends the edits that the boxes of `tab` still hold back, as a blur would.
 pub(crate) fn commit_typing(tab: crate::tabs::TabId, cx: &mut App) {
-    let areas: Vec<_> = (cx.try_global::<TabAreas>().into_iter())
-        .flat_map(|areas| areas.0.values().filter_map(WeakEntity::upgrade))
-        .collect();
-    for area in areas {
+    for area in tab_areas(cx) {
         area.update(cx, |a, cx| a.commit_typing(tab, cx));
     }
 }
@@ -747,26 +772,10 @@ fn stop_for_unstored(scope: &CloseScope, window: &Window, cx: &mut App) -> bool 
         .is_some_and(|a| a.update(cx, |a, cx| a.stop_for_unstored(inside, window, cx)))
 }
 
-// The unsaved work in scope, counting text a tab's box holds back, not yet sent, as its tab's
-// target, so the prompt asks about it while the typing stays out of the store. Whether a close
-// asks and whether Save all is done both read this, or a close could ask again and again.
-fn unsaved_in(
-    workspace: &Entity<Workspace>,
-    scope: &CloseScope,
-    window: &Window,
-    cx: &App,
-) -> Vec<Unsaved> {
+// The unsaved work in scope, held edits of files that are gone with it. Whether a close asks and
+// whether Save all is done both read this, or a close could ask again and again.
+fn unsaved_in(workspace: &Entity<Workspace>, scope: &CloseScope, cx: &App) -> Vec<Unsaved> {
     let mut unsaved = workspace.read(cx).unsaved(only(scope), cx);
-    let typed = tab_area(window, cx)
-        .map(|a| a.read(cx).unsent_targets(only(scope), cx))
-        .unwrap_or_default();
-    for (root, target) in typed {
-        match unsaved.iter_mut().find(|u| u.root == root) {
-            Some(u) if u.targets.contains(&target) => {}
-            Some(u) => u.targets.push(target),
-            None => unsaved.push(Unsaved::new(root, vec![target], 0)),
-        }
-    }
     for (root, gone) in workspace.read(cx).held_for_gone(only(scope), cx) {
         match unsaved.iter_mut().find(|u| u.root == root) {
             Some(u) => u.gone = gone,
@@ -1026,7 +1035,7 @@ async fn save_all(
     let named = Rc::new(RefCell::new(Vec::new()));
     let started = cx.update(|window, cx| {
         // Text the boxes hold back becomes edits now, each ahead of the save that writes it.
-        let unsaved = unsaved_in(&workspace, &scope, window, cx);
+        let unsaved = unsaved_in(&workspace, &scope, cx);
         if let Some(area) = tab_area(window, cx) {
             area.update(cx, |a, cx| a.send_unsent(only(&scope), cx));
         }
@@ -1116,7 +1125,7 @@ async fn save_all(
             return;
         }
         let verdict = cx.update(|window, cx| {
-            let unsaved = unsaved_in(&workspace, &scope, window, cx);
+            let unsaved = unsaved_in(&workspace, &scope, cx);
             if unsaved.iter().any(|u| u.pending > 0) {
                 return false;
             }

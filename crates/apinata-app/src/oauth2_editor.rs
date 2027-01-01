@@ -20,6 +20,7 @@ use gpui_kit::{
 };
 
 use crate::auth_section::{SecretPlace, checked_field, secret_field};
+use crate::held_text;
 use crate::hidden_tokens::{self, HiddenTokens as _};
 use crate::kv_table::set_text;
 use crate::network_secrets::{env_name, is_template};
@@ -365,19 +366,18 @@ impl OAuth2Editor {
         // secret moves to `.env` once, never a typed prefix of it.
         for (f, state) in FIELDS.iter().zip(&inputs) {
             let f = *f;
+            if f.masked() {
+                subs.push(held_text::watch(
+                    state,
+                    window,
+                    cx,
+                    Self::has_pending_secrets,
+                    move |t, _, _, cx| t.commit_secret(f, cx),
+                ));
+                continue;
+            }
             subs.push(
                 cx.subscribe_in(state, window, move |t, _, event: &InputEvent, w, cx| {
-                    if f.masked() {
-                        // The blur a close prompt causes keeps the typing; only its Save stores it.
-                        let prompted =
-                            matches!(event, InputEvent::Blur) && crate::closing::asking(w, cx);
-                        if !prompted
-                            && matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
-                        {
-                            t.commit_secret(f, cx);
-                        }
-                        return;
-                    }
                     if !matches!(event, InputEvent::Change) {
                         return;
                     }
@@ -856,8 +856,12 @@ impl OAuth2Editor {
         cx.notify();
     }
 
-    // A secret typed but not yet committed goes first, since a click does not blur it.
+    // A secret typed but not yet committed goes first, since a click does not blur it; where it
+    // has to stay in its box nothing moves.
     fn move_secrets(&mut self, cx: &mut Context<Self>) {
+        if self.has_pending_secrets(cx) && held_text::refused(cx) {
+            return;
+        }
         self.commit_secret(OAuth2Field::ClientSecret, cx);
         self.commit_secret(OAuth2Field::Password, cx);
         cx.emit(OAuth2MoveSecrets);

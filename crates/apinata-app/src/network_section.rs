@@ -28,6 +28,7 @@ use crate::auth_section::{
 };
 use crate::body_section::collection_relative;
 use crate::command::{Edit, NetworkSlot};
+use crate::held_text;
 use crate::kv_table::set_text;
 use crate::section::SectionEdit;
 use crate::snapshot::DotenvNames;
@@ -195,16 +196,6 @@ pub struct NetworkAction(pub crate::command::NetworkOp);
 
 impl EventEmitter<NetworkAction> for NetworkSection {}
 
-// Whether `event` ends the typing in a masked field: Enter, or a blur that no close or discard
-// prompt caused.
-fn commits(event: &InputEvent, window: &Window, cx: &App) -> bool {
-    match event {
-        InputEvent::PressEnter { .. } => true,
-        InputEvent::Blur => !crate::closing::asking(window, cx),
-        _ => false,
-    }
-}
-
 impl NetworkSection {
     /// A section showing an inherited proxy, for the collection at `root`.
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -230,14 +221,12 @@ impl NetworkSection {
                 }
             }));
         }
-        subs.push(cx.subscribe_in(
+        subs.push(held_text::watch(
             &password,
             window,
-            |this, _, event: &InputEvent, window, cx| {
-                if commits(event, window, cx) {
-                    this.commit_password(cx);
-                }
-            },
+            cx,
+            Self::holds_pending,
+            |this, _, _, cx| this.commit_password(cx),
         ));
         NetworkSection {
             canonical_root: root.canonicalize().ok(),
@@ -600,21 +589,20 @@ impl NetworkSection {
             .iter()
             .enumerate()
             .map(|(i, state)| {
-                cx.subscribe_in(
-                    state,
-                    window,
-                    move |this, state, event: &InputEvent, window, cx| {
-                        let passphrase = i == CertField::Passphrase as usize;
-                        let due = if passphrase {
-                            commits(event, window, cx)
-                        } else {
-                            matches!(event, InputEvent::Change)
-                        };
-                        if due {
-                            this.cert_text_changed(state, cx);
-                        }
-                    },
-                )
+                if i == CertField::Passphrase as usize {
+                    return held_text::watch(
+                        state,
+                        window,
+                        cx,
+                        Self::holds_pending,
+                        |this, state, _, cx| this.cert_text_changed(state, cx),
+                    );
+                }
+                cx.subscribe(state, |this, state, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.cert_text_changed(&state, cx);
+                    }
+                })
             })
             .collect();
         // Each cell draws its hidden characters as tokens, the passphrase only while shown.
@@ -647,9 +635,16 @@ impl NetworkSection {
 
     /// Removes row `row`, moves focus to the next row's domain, else the previous
     /// one's, else the section itself (so the editor's keys keep working), and sends the list.
+    /// A row of the file stays where the folder takes no edits.
     pub fn remove_certificate(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
         if row < self.certs.len() {
-            let draft = self.certs.remove(row).draft;
+            let draft = self.certs[row].draft;
+            // With a row less than the file, the next load would rebuild them all and drop a
+            // passphrase typed in one, now or later.
+            if !draft && held_text::refused(cx) {
+                return;
+            }
+            self.certs.remove(row);
             let domain = |r: &CertRow| r.inputs.0[CertField::Domain as usize].clone();
             let next = self.certs.get(row).map(domain);
             let prev = row
@@ -661,6 +656,8 @@ impl NetworkSection {
                 None => self.focus.focus(window, cx),
             }
             if draft {
+                // A filled-in one counted as typed text, and no edit tells that it is gone.
+                cx.defer(held_text::publish);
                 cx.notify();
             } else {
                 self.emit_certificates(cx);
@@ -710,22 +707,35 @@ impl NetworkSection {
         }
         let before = row.cert.clone();
         row.cert.kind = typed_kind(&row.inputs, pem, cx);
-        set_file_placeholder(&row.inputs, &row.cert, window, cx);
         self.settle_cert(ix, before, cx);
+        let row = &self.certs[ix];
+        set_file_placeholder(&row.inputs, &row.cert, window, cx);
     }
 
     // Sends the list after row `ix` changed from `before`; a draft stays local until complete.
+    // Where the folder takes no edits the row goes back to `before`: the next load would take it
+    // for another certificate and drop a passphrase typed in it or in another row. Neither case
+    // sends an edit, so each tells anew whether the row counts as typed text.
     fn settle_cert(&mut self, ix: usize, before: ClientCertificate, cx: &mut Context<Self>) {
-        let row = &mut self.certs[ix];
+        let row = &self.certs[ix];
         let completed = row.draft && is_complete(&row.cert);
         if row.draft && !completed {
+            cx.defer(held_text::publish);
             cx.notify();
             return;
         }
-        row.draft = false;
-        if row.cert != before || completed {
-            self.emit_certificates(cx);
+        if row.cert == before && !completed {
+            return;
         }
+        // Edits collected for a save were asked about by the editor that takes them.
+        if self.outbox.is_none() && held_text::refused(cx) {
+            self.certs[ix].cert = before;
+            cx.defer(held_text::publish);
+            cx.notify();
+            return;
+        }
+        self.certs[ix].draft = false;
+        self.emit_certificates(cx);
     }
 
     fn set_cert_enabled(&mut self, row: usize, on: bool, cx: &mut Context<Self>) {
@@ -779,19 +789,23 @@ impl NetworkSection {
         }
     }
 
-    /// Whether a password or passphrase still being typed would send an edit on Enter or blur,
-    /// so a close asks to save it as it does for other unsent secrets.
+    /// Whether a password or passphrase is still being typed, or an added certificate is filled in
+    /// and could not be sent yet, so a close asks to save it as it does for other unsent secrets.
+    /// A password counts without a proxy host too, though none is sent until there is one.
     pub fn holds_pending(&self, cx: &App) -> bool {
         let password = self.password.read(cx).value();
-        let proxy = self.choice == ProxyChoice::Custom
-            && !self.held_back(cx)
-            && *password != *self.password_committed;
+        let proxy = self.choice == ProxyChoice::Custom && *password != *self.password_committed;
         proxy
-            || self.certs.iter().filter(|row| !row.draft).any(|row| {
-                let typed = row.inputs.0[CertField::Passphrase as usize]
-                    .read(cx)
-                    .value();
-                *typed != *row.cert.passphrase
+            || self.certs.iter().any(|row| {
+                let text = |f: CertField| row.inputs.0[f as usize].read(cx).value();
+                if !row.draft {
+                    return *text(CertField::Passphrase) != *row.cert.passphrase;
+                }
+                // The boxes, since a refused row's value stays as it was before.
+                let mut typed = row.cert.clone();
+                typed.domain = text(CertField::Domain).to_string();
+                typed.kind = typed_kind(&row.inputs, is_pem(&row.cert), cx);
+                is_complete(&typed)
             })
     }
 
@@ -824,8 +838,15 @@ impl NetworkSection {
         self.choice
     }
 
-    /// Shows `choice` and sends the proxy it describes.
+    /// Shows `choice` and sends the proxy it describes; where the folder takes no edits the choice
+    /// stays.
     pub fn set_choice(&mut self, choice: ProxyChoice, window: &mut Window, cx: &mut Context<Self>) {
+        // Shown until the next load, a refused choice would take a password typed since with it. The
+        // file's own choice sends nothing, so a custom proxy never sent can always be left.
+        let edits = self.choice != choice && choice != self.filed;
+        if (edits || self.holds_pending(cx)) && held_text::refused(cx) {
+            return;
+        }
         // A typed password goes out under the old choice first; the blur the focus move causes
         // would come only after the choice has changed.
         self.commit_password(cx);
@@ -905,7 +926,11 @@ impl NetworkSection {
         if self.held_back(cx) && !self.saved_without_host() {
             out.push("Not saved: Proxy: fill in a host to use a custom proxy".into());
         }
-        if self.hosts.iter().any(|slot| slot.draft) {
+        // The boxes, since text still being composed is in them alone; a blank row loses nothing.
+        let filled = |state: &Entity<InputState>| !state.read(cx).value().trim().is_empty();
+        let half_filled =
+            |slot: &HostRow| slot.draft && (filled(&slot.host) || filled(&slot.address));
+        if self.hosts.iter().any(half_filled) {
             out.push("Not saved: Host override: fill in both the host and the address".into());
         }
         out
@@ -973,8 +998,12 @@ impl NetworkSection {
 
     /// Moves `slot`'s literal value to `.env`: the draft refers to it at once and the value
     /// is written when the collection is saved. A password or passphrase typed but not yet
-    /// committed goes first, since a click does not blur its field.
+    /// committed goes first, since a click does not blur its field; where it has to stay there
+    /// nothing moves.
     pub fn move_secret(&mut self, slot: NetworkSlot, cx: &mut Context<Self>) {
+        if self.holds_pending(cx) && held_text::refused(cx) {
+            return;
+        }
         self.commit_password(cx);
         self.commit_passphrases(cx);
         cx.emit(SectionEdit::new(Edit::MoveNetworkSecret(slot)).after_loads(self.loads));

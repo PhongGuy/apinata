@@ -10,7 +10,8 @@ use apinata_app::response_pane::ResponsePane;
 use apinata_core::{CollectionNetwork, HostOverride};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, ElementId, Entity, TestAppContext, WindowOptions,
+    AnyWindowHandle, AppContext as _, ElementId, Entity, EntityInputHandler as _, TestAppContext,
+    WindowOptions,
 };
 use std::path::PathBuf;
 use support::*;
@@ -349,6 +350,30 @@ fn an_incomplete_row_says_it_is_not_saved_until_both_fields_are_filled(cx: &mut 
     type_at_end(cx, win, None, ("host-address", 0usize), "127.0.0.1");
     frame(cx, win);
     assert!(!shown(cx, win, ("host-incomplete", 0)));
+}
+
+#[gpui_kit::test]
+fn a_save_warns_of_an_incomplete_row_only_when_something_is_in_it(cx: &mut TestAppContext) {
+    let (win, host) = section(cx, vec![]);
+    let view = host.read_with(cx, |h, _| h.view.clone());
+    let warnings = |cx: &mut TestAppContext| view.read_with(cx, |s, cx| s.unsaved(cx).len());
+    click(cx, win, "host-add");
+    assert_eq!(warnings(cx), 0, "blank");
+    let address = view
+        .read_with(cx, |s, _| s.host_input(0, HostField::Address).cloned())
+        .expect("a row");
+    // Text an input method still composes is in the box alone.
+    cx.update_window(win, |_, w, cx| {
+        address.update(cx, |i, cx| {
+            i.replace_and_mark_text_in_range(None, "127", None, w, cx)
+        })
+    })
+    .unwrap();
+    assert_eq!(warnings(cx), 1, "composed");
+    replace_input(cx, win, None, ("host-address", 0usize), "");
+    assert_eq!(warnings(cx), 0, "blank again");
+    type_at_end(cx, win, None, ("host-name", 0usize), "fake.test");
+    assert_eq!(warnings(cx), 1, "half filled");
 }
 
 #[gpui_kit::test]

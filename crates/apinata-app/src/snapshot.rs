@@ -441,6 +441,8 @@ pub enum Waiting {
     Held,
     /// Only a secret waits, which its next save would store.
     Secret,
+    /// Only text in one of its boxes waits, which the box has not sent yet.
+    Typing,
 }
 
 /// One published state of a collection.
@@ -474,6 +476,9 @@ pub struct CollectionSnapshot {
     /// The targets with a secret value only the app holds until they are saved, for `.env` or for
     /// an environment. The target itself can read as saved, when its reference kept its name.
     pub secrets_unsaved: Arc<std::collections::HashSet<Target>>,
+    /// The targets with text typed in a box and not in a snapshot yet. The actor knows of none;
+    /// the model lays them over each snapshot it gets.
+    pub typing: Arc<HashSet<Target>>,
     /// What the collection's Network section says about settings changed outside the app.
     pub network_notice: Option<crate::network_gate::Notice>,
     /// The settings in memory when only the person's own unsaved edits set them apart from
@@ -501,8 +506,10 @@ impl CollectionSnapshot {
             Some(Waiting::Edits)
         } else if self.stale.contains_key(target) {
             Some(Waiting::Held)
+        } else if self.secrets_unsaved.contains(target) {
+            Some(Waiting::Secret)
         } else {
-            (self.secrets_unsaved.contains(target)).then_some(Waiting::Secret)
+            (self.typing.contains(target)).then_some(Waiting::Typing)
         }
     }
 
@@ -517,8 +524,9 @@ impl CollectionSnapshot {
         let held = (self.stale.keys()).filter(|t| self.waiting(t) == Some(Waiting::Held));
         let secret =
             (self.secrets_unsaved.iter()).filter(|t| self.waiting(t) == Some(Waiting::Secret));
+        let typing = (self.typing.iter()).filter(|t| self.waiting(t) == Some(Waiting::Typing));
         let mut targets = dirty_targets(&self.content);
-        targets.extend(held.chain(secret).cloned());
+        targets.extend(held.chain(secret).chain(typing).cloned());
         let environments = &self.content.environments;
         targets.sort_by_cached_key(|target| match target {
             Target::Request(path) => (0, Some(path.clone()), 0),

@@ -2236,6 +2236,7 @@ mod oauth {
     use apinata_app::oauth2_editor::OAuth2Field;
     use apinata_app::request_editor::Section;
     use apinata_app::shell::CloseCollection;
+    use apinata_app::snapshot::Waiting;
     use apinata_app::tab_area::{CloseAllTabs, CloseOtherTabs, CloseTab, SaveAll};
     use apinata_app::tabs::TabKind;
     use apinata_core::{AuthSpec, OAuth2Flow, OAuth2Spec};
@@ -2251,6 +2252,22 @@ mod oauth {
     enum Tab {
         Request,
         Settings,
+    }
+
+    fn target_of(tab: Tab) -> Target {
+        match tab {
+            Tab::Request => Target::Request(ip("a.yml")),
+            Tab::Settings => Target::Collection,
+        }
+    }
+
+    // The unsaved targets after a Cancel: the one still typed in, and `b.yml` when edited.
+    fn typing_and(tab: Tab, other: bool) -> Vec<Target> {
+        let b = other.then(|| Target::Request(ip("b.yml")));
+        match tab {
+            Tab::Request => [target_of(tab)].into_iter().chain(b).collect(),
+            Tab::Settings => b.into_iter().chain([target_of(tab)]).collect(),
+        }
     }
 
     #[derive(Clone, Copy)]
@@ -2421,7 +2438,7 @@ mod oauth {
     }
 
     // Cancel changes nothing: no file is written, nothing reaches `.env`, the field keeps its
-    // typing and only the other edit stays unsaved.
+    // typing and the typing stays unsaved with the other edit.
     fn cancel_stores_nothing(cx: &mut TestAppContext, tab: Tab, close: Close, other: bool) {
         let (col, s) = app(cx, tab, other);
         let before = (read(&col, file_of(tab)), read(&col, "b.yml"));
@@ -2429,17 +2446,16 @@ mod oauth {
         answer_confirm(cx, CANCEL);
         cx.run_until_parked();
         assert!(!closed(cx, &s, close));
-        assert_eq!((read(&col, file_of(tab)), read(&col, "b.yml")), before);
+        let after = (read(&col, file_of(tab)), read(&col, "b.yml"));
+        assert!(after == before, "a file was written");
         let env = read(&col, ".env");
-        assert!(!env.contains("typed-s3cret"), "{env}");
+        assert!(!env.contains("typed-s3cret"), "stored in .env");
         let unsaved = cx.update(|cx| s.ws.read(cx).unsaved(None, cx));
         let targets: Vec<Target> = unsaved.into_iter().flat_map(|u| u.targets).collect();
-        let expected = match other {
-            true => vec![Target::Request(ip("b.yml"))],
-            false => Vec::new(),
-        };
-        assert_eq!(targets, expected);
-        assert_eq!(shown(cx, &s, tab), "typed-s3cret");
+        assert_eq!(targets, typing_and(tab, other));
+        let snapshot = ws_snap(cx, &s.ws, &s.root);
+        assert_eq!(snapshot.waiting(&target_of(tab)), Some(Waiting::Typing));
+        assert!(shown(cx, &s, tab) == "typed-s3cret", "the typing is lost");
     }
 
     // Don't save closes with nothing written and nothing in `.env`.
@@ -2536,17 +2552,16 @@ mod oauth {
         answer_confirm(cx, CANCEL);
         cx.run_until_parked();
         assert_eq!(tabs_open(cx, &s), open);
-        assert_eq!((read(&col, file_of(tab)), read(&col, "b.yml")), before);
+        let after = (read(&col, file_of(tab)), read(&col, "b.yml"));
+        assert!(after == before, "a file was written");
         let env = read(&col, ".env");
-        assert!(!env.contains("typed-s3cret"), "{env}");
+        assert!(!env.contains("typed-s3cret"), "stored in .env");
         let unsaved = cx.update(|cx| s.ws.read(cx).unsaved(None, cx));
         let targets: Vec<Target> = unsaved.into_iter().flat_map(|u| u.targets).collect();
-        let expected = match other {
-            true => vec![Target::Request(ip("b.yml"))],
-            false => Vec::new(),
-        };
-        assert_eq!(targets, expected);
-        assert_eq!(shown(cx, &s, tab), "typed-s3cret");
+        assert_eq!(targets, typing_and(tab, other));
+        let snapshot = ws_snap(cx, &s.ws, &s.root);
+        assert_eq!(snapshot.waiting(&target_of(tab)), Some(Waiting::Typing));
+        assert!(shown(cx, &s, tab) == "typed-s3cret", "the typing is lost");
     }
 
     // Don't save at a tab close closes with nothing written and nothing stored.

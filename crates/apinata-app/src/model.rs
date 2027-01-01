@@ -1,7 +1,7 @@
 //! The GPUI entity that fronts one collection actor: it numbers commands, tracks which are
 //! not yet acknowledged, and holds the newest snapshot.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -33,6 +33,13 @@ const IMPORTED_FIELDS: [Field; 7] = [
     Field::Settings,
 ];
 
+// A command sent to the actor that no snapshot has acknowledged yet.
+struct Unacked {
+    id: u64,
+    // Whether it may carry the user's own work.
+    work: bool,
+}
+
 /// One open collection as the UI sees it.
 pub struct CollectionModel {
     sender: Sender<Envelope>,
@@ -52,9 +59,11 @@ pub struct CollectionModel {
     /// Ids of sent commands other than `Plan`, `WsPrepare`, `SioPrepare`, `McpPrepare`,
     /// `GrpcPrepare`, `SecretValues`, `Search`, `RevealSecret` and the orphan commands that no
     /// snapshot has acknowledged yet.
-    unacked: VecDeque<u64>,
+    unacked: VecDeque<Unacked>,
     /// The last command id that wrote each field, while above `acked`.
     fields: HashMap<(Target, Field), u64>,
+    /// The targets whose boxes hold text now.
+    typing: HashSet<Target>,
     /// Post-response captures for this open, shared with the actor's contexts.
     runtime_vars: RuntimeVars,
     /// Prompt answers given in this open this app session, offered again on the next ask.
@@ -141,6 +150,7 @@ impl CollectionModel {
                 notices: Vec::new(),
                 unacked: VecDeque::new(),
                 fields: HashMap::new(),
+                typing: HashSet::new(),
                 runtime_vars,
                 prompt_memory: PromptMemory::default(),
                 env_overlay,
@@ -204,6 +214,7 @@ impl CollectionModel {
                 | Command::ContractRetry
                 | Command::ContractAnswerRemoved(_)
         );
+        let work = !command.only_reads();
         let fields = match &command {
             Command::Edit { target, edit } => vec![(target.clone(), edit.field())],
             Command::ApplyImport { item, .. } => IMPORTED_FIELDS
@@ -239,7 +250,7 @@ impl CollectionModel {
             return id;
         }
         if counted {
-            self.unacked.push_back(id);
+            self.unacked.push_back(Unacked { id, work });
         }
         for key in fields {
             self.fields.insert(key, id);
@@ -287,11 +298,37 @@ impl CollectionModel {
         self.fields.keys().map(|(target, _)| target)
     }
 
+    /// Takes the targets whose boxes hold text now; true when the snapshot changed with them.
+    pub fn set_typing(&mut self, typing: HashSet<Target>) -> bool {
+        self.typing = typing;
+        let shown = self.snapshot.as_ref().map(|s| Arc::clone(&s.typing));
+        self.show_typing(shown.unwrap_or_default())
+    }
+
+    // Puts the typing targets on the snapshot, which shows `shown` until now. Text just sent
+    // counts until a snapshot holds it, or its marks would go out for a moment.
+    fn show_typing(&mut self, shown: Arc<HashSet<Target>>) -> bool {
+        let sent = self.targets_in_flight().filter(|t| shown.contains(*t));
+        let typing: HashSet<Target> = self.typing.iter().chain(sent).cloned().collect();
+        // The views are shared, so a big collection costs no more here than a small one.
+        let Some(snapshot) = self.snapshot.as_mut().filter(|s| *s.typing != typing) else {
+            return false;
+        };
+        Arc::make_mut(snapshot).typing = Arc::new(typing);
+        true
+    }
+
     /// How many commands other than `Plan`, `WsPrepare`, `SioPrepare`, `McpPrepare`,
     /// `GrpcPrepare`, `SecretValues`, `Search`, `RevealSecret` and the orphan commands await
     /// acknowledgement; 0 after an open failure.
     pub fn pending(&self) -> u64 {
         self.unacked.len() as u64
+    }
+
+    /// How many of the [`pending`](Self::pending) commands may carry the user's own work: all
+    /// but the reloads and questions of [`Command::only_reads`].
+    pub fn pending_work(&self) -> u64 {
+        self.unacked.iter().filter(|sent| sent.work).count() as u64
     }
 
     /// How many snapshots have arrived, the opening one included.
@@ -327,11 +364,12 @@ impl CollectionModel {
                 self.received += 1;
                 self.notices.extend(s.notices.iter().cloned());
                 let acked = s.acked;
-                while self.unacked.front().is_some_and(|&id| id <= acked) {
+                while self.unacked.front().is_some_and(|sent| sent.id <= acked) {
                     self.unacked.pop_front();
                 }
                 self.fields.retain(|_, &mut id| id > acked);
-                self.snapshot = Some(s);
+                let shown = self.snapshot.replace(s).map(|s| Arc::clone(&s.typing));
+                self.show_typing(shown.unwrap_or_default());
             }
             // Nothing queued will ever be applied after any of these, so nothing is pending.
             // A legacy root also sets the open error, so every refusal path still holds.

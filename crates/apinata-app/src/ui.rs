@@ -204,6 +204,20 @@ pub fn sync_input_text(input: &Entity<InputState>, text: &str, window: &mut Wind
     });
 }
 
+/// [`sync_input_text`], returning the text the box then holds: a single-line box drops the line
+/// breaks and tabs of `text`, so it can differ.
+pub fn fill_input(
+    input: &Entity<InputState>,
+    text: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> String {
+    sync_input_text(input, text, window, cx);
+    input.update(cx, |s, cx| {
+        committed_text(&s.value(), s.marked_text_range(window, cx)).into_owned()
+    })
+}
+
 /// [`sync_input_text`] for a code editor.
 pub fn sync_editor_text(
     editor: &Entity<EditorState>,

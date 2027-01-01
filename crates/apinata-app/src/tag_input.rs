@@ -7,9 +7,11 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Entity, EventEmitter, Focusable, KeyDownEvent, Subscription, TestSupportExt, Window, div,
+    AnyWindowHandle, App, Entity, EventEmitter, Focusable, KeyDownEvent, Subscription,
+    TestSupportExt, Window, div,
 };
 
+use crate::held_text;
 use crate::hidden_tokens::HiddenTokens as _;
 use crate::style::{self, FORM_INPUT_WIDTH, RADIUS, SPACE_1};
 use crate::ui;
@@ -52,13 +54,18 @@ impl TagChips {
         changed
     }
 
-    /// Enter: the pending text becomes a chip.
-    pub fn enter(&mut self) -> bool {
-        let text = std::mem::take(&mut self.pending);
-        self.commit(&text)
+    /// Keeps the input's whole text pending, commas included.
+    pub fn hold(&mut self, text: String) {
+        self.pending = text;
     }
 
-    /// The input lost focus: the pending text becomes a chip.
+    /// Enter: the pending text becomes a chip, or one for each part between commas.
+    pub fn enter(&mut self) -> bool {
+        let text = std::mem::take(&mut self.pending);
+        self.type_text(&format!("{text},"))
+    }
+
+    /// The input lost focus: as [`Self::enter`].
     pub fn blur(&mut self) -> bool {
         self.enter()
     }
@@ -98,6 +105,8 @@ pub struct TagsChanged(pub Vec<String>);
 pub struct TagField {
     model: TagChips,
     input: Entity<InputState>,
+    // Where the box is drawn: a save takes the tag without a window, yet has to empty the box.
+    window: AnyWindowHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -107,33 +116,48 @@ impl TagField {
     /// An empty chip input.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = crate::hidden_tokens::input(window, cx, |s| s.placeholder("Add a tag"));
-        let sub = cx.subscribe_in(&input, window, |this, state, e: &InputEvent, window, cx| {
-            let changed = match e {
-                InputEvent::Change => {
-                    let text = state.read(cx).value().to_string();
-                    let changed = this.model.type_text(&text);
-                    // Only a comma moved text into a chip; the input keeps the remainder.
-                    if text.contains(',') {
-                        this.show_pending(window, cx);
-                    }
-                    changed
+        let subs = vec![
+            cx.subscribe_in(&input, window, |this, state, e: &InputEvent, window, cx| {
+                if !matches!(e, InputEvent::Change) {
+                    return;
                 }
-                InputEvent::PressEnter { .. } => this.model.enter(),
-                InputEvent::Blur => this.model.blur(),
-                _ => return,
-            };
-            if !matches!(e, InputEvent::Change) {
-                this.show_pending(window, cx);
-            }
-            if changed {
-                cx.emit(TagsChanged(this.model.chips().to_vec()));
-            }
-            cx.notify();
-        });
+                let text = state.read(cx).value().to_string();
+                // A comma sends what is before it, so where nothing can be sent the text stays whole.
+                let sends = text.contains(',') && this.model.clone().type_text(&text);
+                if sends && held_text::refused(cx) {
+                    this.model.hold(text);
+                    cx.notify();
+                    return;
+                }
+                let changed = this.model.type_text(&text);
+                // Only a comma moved text into a chip; the input keeps the remainder.
+                if text.contains(',') {
+                    this.show_pending(window, cx);
+                }
+                if changed {
+                    cx.emit(TagsChanged(this.model.chips().to_vec()));
+                }
+            }),
+            held_text::watch(
+                &input,
+                window,
+                cx,
+                Self::holds_tag,
+                |this: &mut Self, input, window, cx| {
+                    this.model.hold(input.read(cx).value().to_string());
+                    let changed = this.model.enter();
+                    this.show_pending(window, cx);
+                    if changed {
+                        cx.emit(TagsChanged(this.model.chips().to_vec()));
+                    }
+                },
+            ),
+        ];
         TagField {
             model: TagChips::default(),
             input,
-            _subs: vec![sub],
+            window: window.window_handle(),
+            _subs: subs,
         }
     }
 
@@ -153,18 +177,61 @@ impl TagField {
         self.model.pending()
     }
 
+    /// Whether the text typed would add a tag; a blank one or a tag already there would not.
+    pub fn holds_tag(&self, cx: &App) -> bool {
+        // Read from the box: text an input method still composes is not in the model yet.
+        let mut shown = self.model.clone();
+        shown.hold(self.input.read(cx).value().to_string());
+        shown.blur()
+    }
+
+    /// Makes the text typed a chip and returns all the tags, for the caller to send ahead of a
+    /// save; `None`, with the text left alone, when it would add none.
+    pub fn take_tag(&mut self, cx: &mut Context<Self>) -> Option<Vec<String>> {
+        if !self.holds_tag(cx) {
+            return None;
+        }
+        self.model.hold(self.input.read(cx).value().to_string());
+        self.model.enter();
+        let (field, window) = (cx.entity(), self.window);
+        cx.defer(move |cx| {
+            // A window that is gone has no box left to empty.
+            let _ = window.update(cx, |_, window, cx| {
+                field.update(cx, |t, cx| t.show_pending(window, cx));
+            });
+        });
+        cx.notify();
+        Some(self.model.chips().to_vec())
+    }
+
+    /// Drops the text typed and leaves the tags alone.
+    pub fn discard_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.model.type_text("");
+        self.show_pending(window, cx);
+        cx.notify();
+    }
+
     /// Shows `tags` from a snapshot without emitting an edit.
     pub fn load(&mut self, tags: &[String], cx: &mut Context<Self>) {
         self.model.load(tags.to_vec());
         cx.notify();
     }
 
-    /// Removes the chip at `ix` and emits the new tags.
+    /// Removes the chip at `ix` and emits the new tags; where the folder takes no edits the chip
+    /// stays.
     pub fn remove(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if self.model.remove(ix) {
-            cx.emit(TagsChanged(self.model.chips().to_vec()));
-            cx.notify();
+        self.take_chip(|m| m.remove(ix), cx);
+    }
+
+    // Tried on a copy first, so that only a chip that would go asks whether it may.
+    fn take_chip(&mut self, take: impl FnOnce(&mut TagChips) -> bool, cx: &mut Context<Self>) {
+        let mut next = self.model.clone();
+        if !take(&mut next) || held_text::refused(cx) {
+            return;
         }
+        self.model = next;
+        cx.emit(TagsChanged(self.model.chips().to_vec()));
+        cx.notify();
     }
 
     /// The input's input state, for focusing it and typing in tests.
@@ -179,13 +246,8 @@ impl TagField {
     // Backspace in an empty input takes the last chip back, as in a token field.
     fn key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
         let empty = self.input.read(cx).value().is_empty();
-        if e.keystroke.key == "backspace"
-            && !e.keystroke.modifiers.modified()
-            && empty
-            && self.model.backspace()
-        {
-            cx.emit(TagsChanged(self.model.chips().to_vec()));
-            cx.notify();
+        if e.keystroke.key == "backspace" && !e.keystroke.modifiers.modified() && empty {
+            self.take_chip(TagChips::backspace, cx);
         }
     }
 }

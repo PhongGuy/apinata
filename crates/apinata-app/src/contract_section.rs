@@ -12,6 +12,7 @@ use gpui_kit::{
 
 use crate::command::Edit;
 use crate::contract_answers::ContractAnswersView;
+use crate::held_text;
 use crate::hidden_tokens::HiddenTokens as _;
 use crate::section::SectionEdit;
 use crate::style;
@@ -36,7 +37,7 @@ pub struct ContractSection {
     // The line under the button, with the box's text it describes.
     status: Option<Status>,
     answers: Option<Entity<ContractAnswersView>>,
-    _sub: Subscription,
+    _subs: [Subscription; 2],
 }
 
 // The line under the button and the box text it was written for.
@@ -54,23 +55,22 @@ impl ContractSection {
         let source = crate::hidden_tokens::input(window, cx, |s| {
             s.placeholder("openapi.json or https://api.example.com/openapi.json")
         });
-        let sub = cx.subscribe_in(
-            &source,
-            window,
-            |this, _, event: &InputEvent, window, cx| {
-                match event {
-                    // The blur a close or discard prompt causes keeps the typing uncommitted.
-                    InputEvent::Blur if crate::closing::asking(window, cx) => {}
-                    InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit(cx),
-                    InputEvent::Change => {
-                        this.drop_stale_status(cx);
-                        // The settings around the box mark themselves changed by its text.
-                        cx.notify();
-                    }
-                    _ => {}
+        let subs = [
+            cx.subscribe(&source, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.drop_stale_status(cx);
                 }
-            },
-        );
+            }),
+            // The settings around the box mark themselves changed by its text, so they need the
+            // redraw this gives after each keystroke.
+            held_text::watch(
+                &source,
+                window,
+                cx,
+                |this, cx| this.owed(cx).is_some(),
+                |this, _, _, cx| this.commit(cx),
+            ),
+        ];
         ContractSection {
             enabled: false,
             source,
@@ -78,7 +78,7 @@ impl ContractSection {
             shown: String::new(),
             status: None,
             answers: None,
-            _sub: sub,
+            _subs: subs,
         }
     }
 
@@ -227,8 +227,11 @@ impl Render for ContractSection {
             .solid_ring(cx)
             .label("Fetch again")
             // A click does not blur the box, so the link shown is committed first: what is
-            // fetched is what the person sees.
+            // fetched is what the person sees. Where it has to stay in the box nothing is fetched.
             .on_click(cx.listener(|this, _, _, cx| {
+                if this.owed(cx).is_some() && held_text::refused(cx) {
+                    return;
+                }
                 this.commit(cx);
                 cx.emit(ContractRefetch);
             }));

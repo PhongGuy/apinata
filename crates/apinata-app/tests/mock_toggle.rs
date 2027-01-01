@@ -541,6 +541,7 @@ fn snapshot_of(root: &Path) -> Arc<CollectionSnapshot> {
         dotenv_held: Default::default(),
         env_held: Default::default(),
         secrets_unsaved: Default::default(),
+        typing: Default::default(),
         network_notice: None,
         network_own: None,
     })

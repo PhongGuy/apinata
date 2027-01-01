@@ -52,8 +52,9 @@ impl Sidebar {
 
     /// Whether unsaved edits at or under any of `items` would go with them: a never saved
     /// request's, which only `requests` lists, ones held back from a changed file, only in `stale`,
-    /// a typed secret, only in `secrets_unsaved` when its reference kept its name, or ones no
-    /// snapshot has yet. Never read from the tree, where a filter hides rows.
+    /// a typed secret, only in `secrets_unsaved` when its reference kept its name, text still in a
+    /// box, only in `typing`, or ones no snapshot has yet. Never read from the tree, where a filter
+    /// hides rows.
     pub(super) fn loses_edits(&self, root: &Path, items: &[ItemPath], cx: &App) -> bool {
         let workspace = self.workspace.read(cx);
         let Some(snapshot) = workspace.snapshot(root, cx) else {
@@ -65,6 +66,7 @@ impl Sidebar {
         let in_flight = workspace.targets_in_flight(root, cx);
         let unseen = (snapshot.stale.keys())
             .chain(snapshot.secrets_unsaved.iter())
+            .chain(snapshot.typing.iter())
             .chain(&in_flight)
             .filter_map(|target| match target {
                 Target::Request(path) | Target::Folder(path) => Some(path),

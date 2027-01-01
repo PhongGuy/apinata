@@ -337,8 +337,8 @@ impl BranchPicker {
         matches!(self.activity, Activity::Idle | Activity::Listing)
     }
 
-    // Why unsaved work in the app refuses a switch or a pull. Held edits and secrets show no
-    // unsaved edit in a tab, so their text names the item and the way out.
+    // Why unsaved work in the app refuses a switch or a pull. Held edits, secrets and text still
+    // typed are no unsaved edit in a tab, so their text names the item and the way out.
     fn refusal(&self, cx: &App) -> Option<Notice> {
         let (why, target, name) = self.workspace.read(cx).waiting(&self.root, cx)?;
         let draft = matches!(&target, Target::Request(item) if item.is_draft());
@@ -355,6 +355,13 @@ impl BranchPicker {
             Waiting::Secret => Notice::Waiting(format!(
                 "\"{name}\" has a secret that is not stored yet; save it or discard its changes \
                  first"
+            )),
+            Waiting::Typing if draft => Notice::Waiting(format!(
+                "\"{name}\" is a draft with text still being typed; save it, or close its tab and \
+                 choose Don't save, first"
+            )),
+            Waiting::Typing => Notice::Waiting(format!(
+                "\"{name}\" has text still being typed; save it or discard its changes first"
             )),
         })
     }
@@ -412,9 +419,7 @@ impl BranchPicker {
         match result {
             Ok(done) => {
                 let message = sync_text::pulled(&done);
-                if done.from == done.to
-                    || !self.workspace.read(cx).unsaved(Some(&root), cx).is_empty()
-                {
+                if done.from == done.to || self.workspace.read(cx).waiting(&root, cx).is_some() {
                     self.release(true, cx);
                     let stays = done.left.is_some();
                     cx.emit(PickerEvent::Synced { message, stays });
@@ -697,7 +702,7 @@ impl BranchPicker {
                 // A dialog that stays open must show the new HEAD and any branch just made.
                 self.relist(cx);
                 self.workspace.update(cx, |w, cx| w.refresh_git(&root, cx));
-                if !self.workspace.read(cx).unsaved(Some(&root), cx).is_empty() {
+                if self.workspace.read(cx).waiting(&root, cx).is_some() {
                     self.notice = Some(match done.left {
                         Some(left) => {
                             Notice::Failed(format!("{}. {left}", Notice::KeptOpen.text()))

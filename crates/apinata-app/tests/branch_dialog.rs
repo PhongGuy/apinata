@@ -138,7 +138,7 @@ fn picking_a_branch_switches_and_closes_the_dialog(cx: &mut TestAppContext) {
     assert!(present(cx, r.win, "branch-dialog"));
     let ix = row_of(cx, "feature");
     click(cx, &r, ("branch-row", ix));
-    wait_for(cx, "the dialog to close", |cx| !dialog_open(cx, &r));
+    wait_for_branch_dialog_to_close(cx, r.win);
     assert!(r.dir.path().join("b.txt").is_file());
     assert_eq!(
         sb.git(r.dir.path(), &["branch", "--show-current"]).trim(),
@@ -219,7 +219,7 @@ fn the_dialog_takes_no_input_while_switching(cx: &mut TestAppContext) {
         Activity::Switching
     );
     release_git(&bin);
-    wait_for(cx, "the dialog to close", |cx| !dialog_open(cx, &r));
+    wait_for_branch_dialog_to_close(cx, r.win);
     assert_eq!(
         sb.git(r.dir.path(), &["branch", "--show-current"]).trim(),
         "feature"
@@ -273,7 +273,7 @@ fn enter_on_a_focused_branch_row_switches_to_it(cx: &mut TestAppContext) {
     open_dialog(cx, &r);
     let ix = row_of(cx, "feature");
     enter_on(cx, r.win, ("branch-row", ix));
-    wait_for(cx, "the dialog to close", |cx| !dialog_open(cx, &r));
+    wait_for_branch_dialog_to_close(cx, r.win);
     assert_eq!(
         sb.git(r.dir.path(), &["branch", "--show-current"]).trim(),
         "feature",
@@ -301,7 +301,7 @@ fn enter_while_switching_keeps_the_dialog(cx: &mut TestAppContext) {
     frame(cx, r.win);
     assert!(dialog_open(cx, &r), "Enter is inert while switching");
     release_git(&bin);
-    wait_for(cx, "the dialog to close", |cx| !dialog_open(cx, &r));
+    wait_for_branch_dialog_to_close(cx, r.win);
 }
 
 #[gpui_kit::test]
@@ -657,7 +657,7 @@ fn a_new_branch_keeps_the_uncommitted_changes(cx: &mut TestAppContext) {
     open_dialog(cx, &r);
     name_new_branch(cx, &r, "topic");
     click(cx, &r, "branch-create");
-    wait_for(cx, "the dialog to close", |cx| !dialog_open(cx, &r));
+    wait_for_branch_dialog_to_close(cx, r.win);
     assert_eq!(branch_of(&sb, &r), "topic");
     assert_eq!(sb.git(r.dir.path(), &["status", "--porcelain"]), status);
     assert_eq!(
@@ -675,7 +675,7 @@ fn enter_in_the_name_field_creates_the_branch(cx: &mut TestAppContext) {
     name_new_branch(cx, &r, "topic");
     cx.update_window(r.win, |_, w, cx| w.press("enter", cx))
         .unwrap();
-    wait_for(cx, "the dialog to close", |cx| !dialog_open(cx, &r));
+    wait_for_branch_dialog_to_close(cx, r.win);
     assert_eq!(branch_of(&sb, &r), "topic");
 }
 
@@ -909,7 +909,7 @@ fn the_kind_choice_shows_local_or_remote_rows(cx: &mut TestAppContext) {
     assert!(present(cx, r.win, ("branch-row", feature)));
     assert_eq!(label_of(cx, &r, ("branch-row", main)), "origin/main");
     click(cx, &r, ("branch-row", feature));
-    wait_for(cx, "the dialog to close", |cx| !dialog_open(cx, &r));
+    wait_for_branch_dialog_to_close(cx, r.win);
     assert_eq!(
         sb.git(r.dir.path(), &["branch", "--show-current"]).trim(),
         "feature",
