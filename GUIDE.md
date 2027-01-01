@@ -2833,6 +2833,11 @@ next time when you close the window, unless it has a secret that is not stored. 
 saves what it can and keeps the window open when edits are still held back or a secret
 could not be stored; an environment's secret keeps it open once.
 
+In the sidebar list, Up, Down, Home and End move the selection, Right opens a folder and
+Left closes it. Left on a request or a closed folder selects the folder it is in. A menu
+that shows the current choice opens with that row highlighted, and Home and End go to
+its first and last row.
+
 Drag requests and folders in the sidebar to arrange them. A line or a filled row
 shows where the item lands. Near the top or bottom edge of the list, hold the drag
 still and the list scrolls, faster the closer you are to the edge. Hold it over a
@@ -3126,6 +3131,9 @@ changes those.
 Show line numbers, on the Editor page, shows or hides the line numbers of the
 code editors and the response body. It is on by default, and Toggle line numbers
 in the command palette switches it.
+
+In an editor you can type in, a caret beside a bracket outlines it and its partner.
+When an editor shows a list of suggestions, Tab or Enter takes the highlighted one.
 
 Editor key map, on the Editor page, sets the keys of the body, script and docs
 editors: Default, Vim, Emacs or Sublime. Vim has Normal and Insert modes, with

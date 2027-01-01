@@ -23,7 +23,7 @@ fn redo_chord() -> &'static str {
 #[gpui_kit::test]
 fn ctrl_shift_z_redoes_in_the_body_editor(cx: &mut TestAppContext) {
     let (win, host) = host_section(cx, |w, cx| BodySection::new(PathBuf::from("/c"), w, cx));
-    // Section hosts carry only the kit's keys; the app's own keymap adds Ctrl+Shift+Z.
+    // The app's keymap is laid over the kit's, so this is the chord as a person presses it.
     cx.update(apinata_app::keymap::init);
     let s = host.read_with(cx, |h, _| h.view.clone());
     cx.update_window(win, |_, w, cx| {
@@ -47,7 +47,7 @@ fn ctrl_shift_z_redoes_in_the_body_editor(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn ctrl_shift_z_redoes_in_the_script_editor(cx: &mut TestAppContext) {
     let (win, host) = host_section(cx, |w, cx| ScriptSection::new(&[PreRequest], w, cx));
-    // Section hosts carry only the kit's keys; the app's own keymap adds Ctrl+Shift+Z.
+    // The app's keymap is laid over the kit's, so this is the chord as a person presses it.
     cx.update(apinata_app::keymap::init);
     let s = host.read_with(cx, |h, _| h.view.clone());
     cx.update_window(win, |_, w, cx| {

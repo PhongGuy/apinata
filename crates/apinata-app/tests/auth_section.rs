@@ -1361,3 +1361,87 @@ fn a_token_time_reads_as_utc_or_as_its_number() {
     assert_eq!(jwt_date(0), "1970-01-01 00:00:00 UTC");
     assert_eq!(jwt_date(i64::MAX), "9223372036854775807");
 }
+
+// Every masked box but the OAuth 2.0 ones sends each keystroke, so a box emptied before the
+// discard already shows the saved text and only its history still holds the secret.
+#[gpui_kit::test]
+fn undo_after_a_discard_brings_back_no_emptied_secret(cx: &mut TestAppContext) {
+    use apinata_app::jwt_editor::JwtField;
+    use apinata_app::oauth1_editor::OAuth1Field;
+    use apinata_core::{JwtAlgorithm, JwtSpec};
+    let mut rsa = OAuth1Spec::default();
+    rsa.signature_method = OAuth1SignatureMethod::RsaSha256;
+    let mut signed = JwtSpec::default();
+    signed.algorithm = JwtAlgorithm::Rs256;
+    type Pick = fn(&AuthSection, &gpui_kit::App) -> Entity<gpui_kit::component::input::InputState>;
+    let own: [(AuthMode, &[AuthField]); 7] = [
+        (AuthMode::Basic, &[AuthField::Password]),
+        (AuthMode::Bearer, &[AuthField::Token]),
+        (AuthMode::ApiKey, &[AuthField::Value]),
+        (
+            AuthMode::AwsV4,
+            &[AuthField::SecretAccessKey, AuthField::SessionToken],
+        ),
+        (
+            AuthMode::EdgeGrid,
+            &[
+                AuthField::AccessToken,
+                AuthField::ClientToken,
+                AuthField::ClientSecret,
+            ],
+        ),
+        (AuthMode::Hawk, &[AuthField::HawkAuthKey]),
+        (AuthMode::Asap, &[AuthField::AsapPrivateKey]),
+    ];
+    let (win, _host, s) = auth(cx, AuthSpec::None);
+    let mut leaks = Vec::new();
+    let mut check = |cx: &mut TestAppContext, input: Entity<_>, what: &str| {
+        type_then_empty(cx, win, &input, "first");
+        cx.update_window(win, |_, w, cx| s.update(cx, |s, cx| s.drop_pending(w, cx)))
+            .unwrap();
+        if texts_undone_to(cx, win, &input) != [String::new()].into() {
+            leaks.push(what.to_owned());
+        }
+    };
+    for (m, fields) in own {
+        mode(cx, win, &s, m);
+        for field in fields {
+            let input = s.read_with(cx, |s, _| s.input(*field).clone());
+            check(cx, input, &format!("{field:?}"));
+        }
+    }
+    let nested: [(AuthSpec, &str, Pick); 5] = [
+        (
+            AuthSpec::OAuth1(OAuth1Spec::default()),
+            "OAuth 1.0 consumer secret",
+            |s, cx| {
+                s.oauth1()
+                    .read(cx)
+                    .input(OAuth1Field::ConsumerSecret)
+                    .clone()
+            },
+        ),
+        (
+            AuthSpec::OAuth1(OAuth1Spec::default()),
+            "OAuth 1.0 token secret",
+            |s, cx| s.oauth1().read(cx).input(OAuth1Field::TokenSecret).clone(),
+        ),
+        (AuthSpec::OAuth1(rsa), "OAuth 1.0 private key", |s, cx| {
+            s.oauth1().read(cx).input(OAuth1Field::PrivateKey).clone()
+        }),
+        (AuthSpec::Jwt(JwtSpec::default()), "JWT secret", |s, cx| {
+            s.jwt_editor().read(cx).input(JwtField::Secret).clone()
+        }),
+        (AuthSpec::Jwt(signed), "JWT private key", |s, cx| {
+            s.jwt_editor().read(cx).input(JwtField::PrivateKey).clone()
+        }),
+    ];
+    for (spec, what, input) in nested {
+        cx.update_window(win, |_, w, cx| s.update(cx, |s, cx| s.load(&spec, w, cx)))
+            .unwrap();
+        frame(cx, win);
+        let input = s.read_with(cx, input);
+        check(cx, input, what);
+    }
+    assert_eq!(leaks, Vec::<String>::new());
+}

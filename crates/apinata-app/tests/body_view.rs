@@ -400,3 +400,48 @@ fn a_detected_format_says_so_in_its_tooltip(cx: &mut TestAppContext) {
     show(cx, win, &view, &named);
     assert_eq!(view.read_with(cx, |v, _| v.format_tooltip()), None);
 }
+
+/// How many brackets the editor outlines at the caret. An outline is one glyph wide, a line
+/// high and half the text colour, and the renderer may split it into one quad an edge.
+fn outlined_brackets(cx: &mut TestAppContext, win: AnyWindowHandle) -> usize {
+    use gpui_kit::component::ActiveTheme as _;
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    frame(cx, win);
+    cx.update_window(win, |_, w, cx| {
+        w.render_frame(cx);
+        let edge = cx.theme().foreground.opacity(0.5);
+        let places: std::collections::BTreeSet<(i32, i32)> = (w.painted_quads().iter())
+            .filter(|q| q.border_color == edge && q.bounds.size.width.0 < q.bounds.size.height.0)
+            .map(|q| (q.bounds.origin.x.0 as i32, q.bounds.origin.y.0 as i32))
+            .collect();
+        places.len()
+    })
+    .unwrap()
+}
+
+// A pair of brackets is outlined to help an edit, so a body that is only read shows none.
+#[gpui_kit::test]
+fn the_brackets_at_the_caret_are_outlined_only_while_the_body_is_edited(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable as _;
+    let s = send_once(
+        cx,
+        ResponseTemplate::new(200).set_body_raw("{\"a\":1}", "application/json"),
+        "",
+    );
+    let (win, view) = host(cx);
+    show(cx, win, &view, &s);
+    for editing in [false, true, false] {
+        cx.update_window(win, |_, w, cx| {
+            w.activate_window();
+            view.update(cx, |v, cx| v.set_editing(editing, w, cx));
+            let editor = view.read(cx).editor().clone();
+            editor.update(cx, |e, cx| e.set_selected_range(0..0, cx));
+            editor.focus_handle(cx).focus(w, cx);
+        })
+        .unwrap();
+        frame(cx, win);
+        let want = if editing { 2 } else { 0 };
+        assert_eq!(outlined_brackets(cx, win), want, "editing: {editing}");
+    }
+}

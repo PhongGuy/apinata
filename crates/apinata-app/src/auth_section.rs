@@ -969,6 +969,30 @@ impl AuthSection {
         }
     }
 
+    // The masked fields of every type but OAuth 2.0, whose editor drops its own.
+    fn secret_inputs(&self, cx: &App) -> Vec<Entity<InputState>> {
+        let masked = |inputs: &[Entity<InputState>], fields: &[(&str, &str, bool)]| {
+            (inputs.iter().zip(fields))
+                .filter(|(_, (_, _, masked))| *masked)
+                .map(|(input, _)| input.clone())
+                .collect::<Vec<_>>()
+        };
+        [
+            vec![
+                self.password.clone(),
+                self.token.clone(),
+                self.value.clone(),
+            ],
+            masked(&self.aws, &AWS_FIELDS),
+            masked(&self.edgegrid, &EDGEGRID_FIELDS),
+            masked(&self.hawk, &HAWK_FIELDS),
+            masked(&self.asap, &ASAP_FIELDS),
+            self.oauth1.read(cx).secret_inputs(),
+            self.jwt_auth.read(cx).secret_inputs(),
+        ]
+        .concat()
+    }
+
     /// Whether an OAuth 2.0 secret is typed but not yet committed.
     pub fn holds_pending(&self, cx: &App) -> bool {
         self.mode == Some(AuthMode::OAuth2) && self.oauth2.read(cx).has_pending_secrets(cx)
@@ -986,8 +1010,12 @@ impl AuthSection {
         Some(Edit::Auth(auth))
     }
 
-    /// Drops an OAuth 2.0 secret typed but not yet committed, as a discard does.
+    /// Drops an OAuth 2.0 secret typed but not yet committed, as a discard does, and what undo
+    /// could bring back in any type's secret fields.
     pub fn drop_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for input in self.secret_inputs(cx) {
+            ui::forget_undo(&input, window, cx);
+        }
         self.oauth2
             .update(cx, |e, cx| e.drop_pending_secrets(window, cx));
     }

@@ -761,3 +761,64 @@ fn the_response_overflow_menu_carries_each_tabs_badge(cx: &mut TestAppContext) {
         "{labels:?}"
     );
 }
+
+/// A strip's overflow menu and a select over the same four entries, the third one chosen.
+struct Menus {
+    picks: std::rc::Rc<std::cell::RefCell<Vec<usize>>>,
+}
+
+impl gpui_kit::Render for Menus {
+    fn render(
+        &mut self,
+        _: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        use gpui_kit::{ParentElement as _, SharedString, Styled as _};
+        let labels: Vec<SharedString> = ["One", "Two", "Three", "Four"].map(Into::into).into();
+        let (a, b) = (self.picks.clone(), self.picks.clone());
+        gpui_kit::div()
+            .size_full()
+            .child(apinata_app::ui::strip_overflow(
+                "strip-menu",
+                labels.clone(),
+                2,
+                move |ix, _, _| a.borrow_mut().push(ix),
+                cx,
+            ))
+            .child(apinata_app::ui::select(
+                "select-menu",
+                "Choice",
+                "Three".into(),
+                labels,
+                2,
+                move |ix, _, _| b.borrow_mut().push(ix),
+                cx,
+            ))
+    }
+}
+
+#[gpui_kit::test]
+fn a_menu_opens_on_its_checked_entry(cx: &mut TestAppContext) {
+    support::init(cx);
+    let picks = std::rc::Rc::<std::cell::RefCell<Vec<usize>>>::default();
+    let held = picks.clone();
+    let (win, _) = cx
+        .update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| Menus { picks: held })
+            })
+        })
+        .opened(cx)
+        .unwrap();
+    for menu in ["strip-menu", "select-menu"] {
+        for (keys, want) in [(&["enter"][..], 2), (&["down", "enter"], 3)] {
+            frame(cx, win);
+            cx.update_window(win, |_, w, cx| w.click(menu, cx)).unwrap();
+            frame(cx, win);
+            for key in keys {
+                press_key(cx, win, key);
+            }
+            assert_eq!(picks.take(), [want], "{menu} {keys:?}");
+        }
+    }
+}

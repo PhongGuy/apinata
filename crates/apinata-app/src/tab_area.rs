@@ -3320,7 +3320,7 @@ impl TabArea {
             .accessibility_label("All tabs");
         ui::strip_chevron(
             ui::square_button(chevron, style::strip_button(settings::density(cx)))
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, window, cx| {
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, window, _| {
                     // A scrolling menu draws its scrollbar, so only a list that may not fit scrolls.
                     menu = menu.scrollable(ui::menu_may_overflow(
                         labels.len(),
@@ -3328,7 +3328,6 @@ impl TabArea {
                         window.rem_size(),
                     ));
                     menu = crate::ui::checks_right(menu);
-                    crate::ui::start_on(&menu, selected, window, cx);
                     let rows = (labels.iter().zip(&methods))
                         .zip(&details)
                         .zip(&dirty)

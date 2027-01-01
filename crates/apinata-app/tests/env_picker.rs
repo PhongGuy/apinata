@@ -168,19 +168,19 @@ fn arrow_keys_cross_from_the_collection_section_into_the_globals(cx: &mut TestAp
         present(cx, s.win, global_option_id("g")),
         "the menu is open"
     );
-    // No environment, dev, stage, then over the Global header onto No global environment
+    // The menu opens on dev: stage, then over the Global header onto No global environment
     // and g.
-    for _ in 0..5 {
+    for _ in 0..3 {
         press_key(cx, s.win, "down");
     }
     press_key(cx, s.win, "enter");
     cx.run_until_parked();
     assert_eq!(global_env(cx, &s).as_deref(), Some("g"));
     assert_eq!(collection_env(cx, &s).as_deref(), Some("dev"));
-    // Down onto No global environment, then one up over the header lands on the collection's
+    // From dev down onto No global environment, then one up over the header lands on the collection's
     // last environment.
     press_key(cx, s.win, &key("alt-e"));
-    for _ in 0..4 {
+    for _ in 0..2 {
         press_key(cx, s.win, "down");
     }
     press_key(cx, s.win, "up");

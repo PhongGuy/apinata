@@ -301,6 +301,13 @@ impl OAuth1Editor {
         }
     }
 
+    /// The masked fields.
+    pub fn secret_inputs(&self) -> Vec<Entity<InputState>> {
+        (FIELDS.into_iter().filter(|f| f.masked()))
+            .map(|f| self.input(f).clone())
+            .collect()
+    }
+
     /// The input behind `field`.
     pub fn input(&self, field: OAuth1Field) -> &Entity<InputState> {
         &self.inputs[field as usize]

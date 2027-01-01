@@ -203,6 +203,7 @@ impl McpOutputView {
                 let state = cx.new(|cx| {
                     let state = EditorState::new(window, cx)
                         .soft_wrap(wrap)
+                        .match_brackets(false)
                         .scroll_beyond_last_line(Some(0));
                     if json { state.language("json") } else { state }
                 });

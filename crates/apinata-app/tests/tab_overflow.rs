@@ -140,6 +140,21 @@ fn the_overflow_menu_starts_on_the_active_tab_so_one_down_moves_past_it(cx: &mut
 }
 
 #[gpui_kit::test]
+fn enter_right_after_opening_the_overflow_menu_keeps_the_active_tab(cx: &mut TestAppContext) {
+    let n = narrow(cx);
+    for ix in [3, 7] {
+        n.ws.update(cx, |w, cx| w.update_tabs(cx, |t| t.activate_index(ix)));
+        cx.run_until_parked();
+        cx.update_window(n.win, |_, w, cx| w.click("tab-overflow", cx))
+            .unwrap();
+        frame(cx, n.win);
+        press_key(cx, n.win, "enter");
+        cx.run_until_parked();
+        assert_eq!(active(cx, &n), Some(format!("r{ix}.yml")));
+    }
+}
+
+#[gpui_kit::test]
 fn the_overflow_chevron_is_named(cx: &mut TestAppContext) {
     let n = narrow(cx);
     let label = cx

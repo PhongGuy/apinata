@@ -151,6 +151,7 @@ impl GenerateCodeView {
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .searchable(false)
+                .match_brackets(false)
                 .soft_wrap(false)
         });
         let line_numbers = ui::follow_line_numbers(&editor, window, cx);

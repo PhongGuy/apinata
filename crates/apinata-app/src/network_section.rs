@@ -298,10 +298,13 @@ impl NetworkSection {
         self.show_fields(&proxy, window, cx);
         let password = self.password_committed.clone();
         self.masks.fill(&self.password, &password, window, cx);
+        // A box emptied before the discard already shows the text, which keeps its history.
+        ui::forget_undo(&self.password, window, cx);
         self.certs.retain(|row| !row.draft);
         for row in &self.certs {
             let pass = &row.inputs.0[CertField::Passphrase as usize];
             self.masks.fill(pass, &row.cert.passphrase, window, cx);
+            ui::forget_undo(pass, window, cx);
         }
         self.hosts.retain(|slot| !slot.draft);
         cx.notify();
