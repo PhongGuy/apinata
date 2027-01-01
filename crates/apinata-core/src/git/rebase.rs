@@ -2224,6 +2224,30 @@ mod replay_tests {
         }
     }
 
+    /// The first two numbers in what `git --version` prints. Text that can't be read counts as the
+    /// newest git, so that a test fails on it and does not skip.
+    fn version_of(text: &str) -> (u32, u32) {
+        let numbers = text.trim().strip_prefix("git version ").and_then(|rest| {
+            let mut parts = rest.split(['.', ' ']).map(str::parse);
+            Some((parts.next()?.ok()?, parts.next()?.ok()?))
+        });
+        numbers.unwrap_or((u32::MAX, u32::MAX))
+    }
+
+    #[test]
+    fn a_version_that_cannot_be_read_counts_as_new() {
+        for (text, version) in [
+            ("git version 2.98.0\n", (2, 98)),
+            ("git version 2.56.1.windows.2\r\n", (2, 56)),
+            ("git version 2.50.1 (Apple Git-155)\n", (2, 50)),
+            ("git version 2.55-rc1\n", (u32::MAX, u32::MAX)),
+            ("git version next\n", (u32::MAX, u32::MAX)),
+            ("", (u32::MAX, u32::MAX)),
+        ] {
+            assert_eq!(version_of(text), version, "{text:?}");
+        }
+    }
+
     #[test]
     fn a_hook_from_the_config_stays_out_of_what_prepares_a_pull() {
         let bed = Bed::new();
@@ -2242,13 +2266,16 @@ mod replay_tests {
         };
         marks();
         bed.git(&["update-ref", "refs/heads/probe", &local]);
+        let version = version_of(&bed.git(&["--version"]));
         if marks().is_empty() {
+            assert!(version < (2, 54), "git {version:?} ran no config hook");
             println!("skipped: this git runs no hook from its config");
             return;
         }
         let off = "hook.reference-transaction.enabled=false";
         bed.git(&["-c", off, "update-ref", "refs/heads/probe", &remote]);
         if !marks().is_empty() {
+            assert!(version < (2, 55), "git {version:?} ran a hook switched off");
             println!("skipped: this git has no switch for all hooks of one event");
             return;
         }
