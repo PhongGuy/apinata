@@ -560,6 +560,50 @@ fn a_submodule_i_moved_and_renamed_is_committed_if_its_old_name_is_clear() {
     }
 }
 
+/// Its old name is in the index again, but as another submodule.
+#[test]
+fn a_renamed_submodule_keeps_the_teams_commit_when_another_takes_its_name() {
+    let sb = Sandbox::new();
+    let (col, ids) = shared_submodule(&sb, "sub");
+    team_moves(&sb, "sub", &ids[2]);
+    pull_by_hand(&sb, 6000, &col);
+    sb.git(&col, &["mv", "sub", "old"]);
+    let lib = sb.path().join("lib");
+    let add = ["-c", ALLOW, "submodule", "add", "-q", "--name", "fork"];
+    sb.git_ago(
+        5500,
+        &col,
+        &[&add[..], &[lib.to_str().unwrap(), "sub"]].concat(),
+    );
+    save(&sb, 5000, &col);
+    assert_eq!(rev(&sb, &col, "HEAD:old"), ids[2]);
+    assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[3]);
+}
+
+/// The staged update is no rename, as the new one isn't at the commit that the other had.
+#[test]
+fn a_submodule_i_added_beside_a_staged_update_is_committed() {
+    let sb = Sandbox::new();
+    let (col, ids) = shared_submodule(&sb, "sub");
+    checkout(&sb, 7000, &col.join("sub"), &ids[2]);
+    sb.git(&col, &["add", "sub"]);
+    let lib = sb.path().join("lib");
+    let add = [
+        "-c",
+        ALLOW,
+        "submodule",
+        "add",
+        "-q",
+        lib.to_str().unwrap(),
+        "two",
+    ];
+    sb.git_ago(6000, &col, &add);
+    checkout(&sb, 5000, &col.join("two"), &ids[0]);
+    save(&sb, 4000, &col);
+    assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[2]);
+    assert_eq!(rev(&sb, &col, "HEAD:two"), ids[0]);
+}
+
 /// Nobody else can have put it there, whether or not the branch has a commit yet.
 #[test]
 fn a_submodule_i_added_is_committed_at_the_tag_i_chose() {

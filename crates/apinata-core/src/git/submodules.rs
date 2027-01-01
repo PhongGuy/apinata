@@ -174,29 +174,28 @@ pub(super) fn look(
     let never: Vec<bool> = (differ.iter().zip(shows))
         .map(|(one, shows)| shows && history.of(&one.path).iter().all(|(had, _)| had.is_none()))
         .collect();
-    let (mut lost, mut alone) = (Vec::new(), false);
+    let (mut changed, mut added) = (Vec::new(), false);
     if never.contains(&true) {
         let tree = full_id(top, "HEAD^{tree}", options)?;
         if let Some(tree) = &tree {
-            lost = lost_since(top, tree, options)?;
-        }
-        if lost.is_empty() {
-            alone = by_hand(top, tree.as_deref(), &mut history, options)?;
-        } else {
-            let paths: Vec<&[u8]> = lost.iter().map(|old| old.path.as_slice()).collect();
+            changed = changed_since(top, tree, options)?;
+            let paths: Vec<&[u8]> = changed.iter().map(|old| old.path.as_slice()).collect();
             history.read(&paths, top, options)?;
         }
+        added = !changed.iter().any(|old| old.gone)
+            && by_hand(top, tree.as_deref(), &mut history, options)?;
     }
     for ((mut one, own), never) in differ.into_iter().zip(logs).zip(never) {
-        // After a rename what the branch had is under the old name.
-        let old = if never {
-            old_name(&lost, &one.index)
-        } else {
-            None
+        // It may be one of these under a new name. What the branch had is then under the old one.
+        let renamed = |old: &&Changed| never && old.id == one.index;
+        let old: Vec<&Changed> = changed.iter().filter(renamed).collect();
+        let (path, added) = match old.as_slice() {
+            [] => (&one.path, added),
+            [old] => (&old.path, false),
+            _ => (&one.path, false),
         };
-        let had = history.of(old.unwrap_or(&one.path));
-        if chosen(&own, &had, &one.index, alone, now) {
-            one.new = never && old.is_none();
+        if chosen(&own, &history.of(path), &one.index, added, now) {
+            one.new = never && old.is_empty();
             look.moved.push(one);
         } else {
             look.left.push(one.path);
@@ -390,19 +389,13 @@ fn git_dir(path: &[u8]) -> Option<OsString> {
     Some(option)
 }
 
-/// A submodule that HEAD has where the index has none.
-struct Lost {
+/// A submodule of HEAD where the index has something else.
+struct Changed {
     path: Vec<u8>,
+    /// The commit that HEAD has.
     id: String,
-}
-
-/// The one of `lost` that can have been renamed to a submodule at the commit `index`.
-fn old_name<'a>(lost: &'a [Lost], index: &str) -> Option<&'a [u8]> {
-    let mut same = lost.iter().filter(|old| old.id == index);
-    match (same.next(), same.next()) {
-        (Some(old), None) => Some(&old.path),
-        _ => None,
-    }
+    /// The index has no submodule there, not even at another commit.
+    gone: bool,
 }
 
 /// The branch's log as trees, and the submodules' commits by tree and path.
@@ -517,12 +510,12 @@ const STAGED: [&str; 7] = [
     "--ignore-submodules=none",
 ];
 
-/// The submodules that HEAD's `tree` has and the index lacks. A rename stages the team's commit
-/// under its new name, which the branch never had either.
-fn lost_since(top: &Path, tree: &str, options: &GitOptions) -> Result<Vec<Lost>, GitError> {
+/// The submodules of HEAD's `tree` that aren't the same in the index. A rename stages the team's
+/// commit under a name that the branch never had, and another submodule may take the old one.
+fn changed_since(top: &Path, tree: &str, options: &GitOptions) -> Result<Vec<Changed>, GitError> {
     let args = [&STAGED[..], &[tree, "--"]].concat();
     let listed = printed(&args, top, options)?;
-    let (mut lost, mut rest) = (Vec::new(), listed.as_slice());
+    let (mut changed, mut rest) = (Vec::new(), listed.as_slice());
     while !rest.is_empty() {
         // `:<old mode> <new mode> <old id> <new id> <letter>`, then the path.
         let meta = field(&mut rest).ok_or_else(unknown)?;
@@ -531,12 +524,15 @@ fn lost_since(top: &Path, tree: &str, options: &GitOptions) -> Result<Vec<Lost>,
         let &[old, new, id, _, _] = parts.as_slice() else {
             return Err(unknown());
         };
-        if old == b":160000" && new != b"160000" {
-            let id = String::from_utf8_lossy(id).into_owned();
-            lost.push(Lost { path, id });
+        if old == b":160000" {
+            changed.push(Changed {
+                path,
+                id: String::from_utf8_lossy(id).into_owned(),
+                gone: new != b"160000",
+            });
         }
     }
-    Ok(lost)
+    Ok(changed)
 }
 
 /// Takes the output of `diff-tree --stdin -z` apart.
