@@ -8,7 +8,10 @@ use crate::rewritten_history::{
     KINDS, SECRET, disagree, hand, kept, merge_zed, mirror, my_reused, publish, purge_zed, refused,
     rewrite, run_named, send, sent, shared, squash, team,
 };
-use crate::team_rebase::nested::{empty, remove_submodule, repository, with_submodule};
+use crate::team_rebase::nested::{
+    empty, file_for_api, own_git_in_api, remove_submodule, repository, submodule_for_api,
+    with_submodule,
+};
 use crate::team_rebase::{edit, teammate};
 
 use std::fs;
@@ -754,8 +757,9 @@ fn a_named_command_asks_to_empty_the_submodules_the_team_replaced_by_folders() {
     assert_eq!(repositories, ["sub", "two"]);
     let text = error.to_string();
     let asks = "\nFirst move .env to another folder: git does not track it, and the command would \
-                write there.\nThen move everything in each of these folders to another folder of \
-                its own, hidden files too, and leave the folders themselves empty: sub, two. Each \
+                write there.\nThen move everything in each of these folders to a folder of its own \
+                outside the collection, hidden files too and .git last, and leave the folders \
+                themselves empty: sub, two. Each \
                 is a git repository of its own, and the command would write there.\nTo take over";
     assert!(text.contains(asks), "{text}");
 
@@ -792,14 +796,70 @@ fn a_named_command_asks_to_empty_a_repository_that_a_file_would_replace() {
     assert_eq!(paths, ["own"]);
     assert_eq!(repositories, ["own"]);
     let text = error.to_string();
-    let asks = "\nFirst move everything in own to another folder, hidden files too, and leave own \
-                itself empty: it is a git repository of its own, and the command would write \
+    let asks = "\nFirst move everything in own to a folder outside the collection, hidden files \
+                too and .git last, and leave own itself empty: it is a git repository of its own, and the command would write \
                 there.\nTo take over";
     assert!(text.contains(asks), "{text}");
     empty(&sb, &col.join("own"));
     let (way, _) = refused::<()>(Err(hand(&sb, &col).unwrap_err()));
     run_named(&sb, &col, &way);
     assert_eq!(fs::read_to_string(col.join("own")).unwrap(), "theirs\n");
+}
+
+/// To empty the folder would delete its tracked files for the team.
+#[test]
+fn a_named_command_asks_only_for_the_git_of_a_tracked_folder() {
+    for submodule in [true, false] {
+        let sb = Sandbox::new();
+        let col = shared(&sb);
+        teammate(&sb, &[("api/r.yml", Some("r\n"))]);
+        teammate(&sb, &[("drop.yml", Some("d\n"))]);
+        hand(&sb, &col).unwrap();
+        local_commit(&sb, &col, "mine.txt");
+        own_git_in_api(&sb, &col);
+        let seed = sb.path().join("seed");
+        sb.git(&seed, &["reset", "-q", "--hard", "HEAD~1"]);
+        sb.git(&seed, &["push", "-q", "--force", "origin", "main"]);
+        if submodule {
+            submodule_for_api(&sb, &rev(&sb, &col, "HEAD"));
+        } else {
+            file_for_api(&sb);
+            write(&col, ".git/info/exclude", "*.log\n");
+            write(&col, "api/w.log", "mine\n");
+        }
+        let error = hand(&sb, &col).unwrap_err();
+        let (paths, repositories) = in_its_way(&error);
+        let (want, start): (&[&str], _) = match submodule {
+            true => (&["api/.git"], "\nFirst"),
+            // The folder has to go for a file, and git does not keep what it ignores in there.
+            false => (&["api/.git", "api/w.log"], "write there.\nThen"),
+        };
+        assert_eq!(paths, want);
+        assert!(repositories.is_empty(), "{repositories:?}");
+        let text = error.to_string();
+        let asks = format!(
+            "{start} move api/.git to another folder and leave the other files in api where they \
+             are: api is a git repository of its own, and the command would write there.\nTo take"
+        );
+        assert!(text.contains(&asks), "{text}");
+
+        for path in paths {
+            let name = path.rsplit('/').next().unwrap();
+            let away = sb.path().join(format!("away-{name}"));
+            fs::rename(col.join(path), away).unwrap();
+        }
+        let head = rev(&sb, &col, "HEAD");
+        assert!(crate::git_sync::clean(&sb, &col));
+        let error = hand(&sb, &col).unwrap_err();
+        asks_to_move(&error.to_string(), "");
+        assert_eq!(rev(&sb, &col, "HEAD"), head);
+        let (way, _) = refused::<()>(Err(error));
+        run_named(&sb, &col, &way);
+        hand(&sb, &col).unwrap();
+        let index = sb.git(&col, &["ls-files", "-s", "api"]);
+        assert_eq!(index.starts_with("160000 "), submodule, "{index}");
+        assert!(crate::git_sync::clean(&sb, &col) && col.join("mine.txt").is_file());
+    }
 }
 
 #[test]

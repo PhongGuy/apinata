@@ -31,9 +31,15 @@ pub(super) fn refuse_own(
     // A change that git shows too is the caller's to commit first.
     branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
     Err(match stop {
-        Stop::Repository(Mixed { path, submodule }) => {
-            SyncError::RepositoryInTheWay { path, submodule }
-        }
+        Stop::Repository(Mixed {
+            path,
+            submodule,
+            tracked,
+        }) => SyncError::RepositoryInTheWay {
+            path,
+            submodule,
+            tracked,
+        },
         Stop::Files(own) => {
             let paths: BTreeSet<String> = own.into_iter().map(|own| own.name).collect();
             SyncError::InTheWay {
@@ -45,7 +51,7 @@ pub(super) fn refuse_own(
 
 /// What a command in a terminal would replace, delete or write into, in the order of the names.
 pub(super) struct Lost {
-    /// Files and repositories.
+    /// Files and repositories; one in a folder with tracked files is named by its `.git`.
     pub(super) paths: Vec<String>,
     /// The folders among them that are git repositories of their own.
     pub(super) repositories: Vec<String>,
@@ -54,7 +60,7 @@ pub(super) struct Lost {
 /// The files that a command in a terminal would replace or delete although git does not track them
 /// here: a reset from `local` to `target` or, with `from`, a rebase of the commits after it onto
 /// `target`. That one also writes and deletes what these commits held only for a while. Each
-/// git repository of its own that the command would replace or write into is named by its folder.
+/// git repository of its own that the command would replace or write into is named, as [`Lost`] says.
 pub(super) fn lost_to_a_command(
     root: &Path,
     local: &str,
@@ -105,15 +111,26 @@ pub(super) fn lost_to_a_command(
             }));
     }
     let own = in_the_way(&top, &moved, By::Pull, opts)?;
-    let mixed = mixed_with(&top, &moved, opts)?;
-    let mut repositories: BTreeSet<String> = mixed.into_iter().map(|mixed| mixed.path).collect();
-    let mut paths = BTreeSet::new();
+    let (mut paths, mut repositories) = (BTreeSet::new(), BTreeSet::new());
+    for Mixed { path, tracked, .. } in mixed_with(&top, &moved, opts)? {
+        match tracked {
+            true => paths.insert(format!("{path}/.git")),
+            false => repositories.insert(path),
+        };
+    }
     for Own { name, .. } in own {
-        if is_repository(&top, Path::new(&name))? {
-            repositories.insert(name);
-        } else {
-            paths.insert(name);
+        // A file is to take the place of this folder, which may hold more that git does not track.
+        if let Some(folder) = name.strip_suffix("/.git") {
+            let index = Index::read(&top, &moved.deleted, opts)?;
+            // Inside a submodule only its own index could tell which files are mine.
+            if any_below(&top, Path::new(folder), index.paths.keys())? {
+                paths.extend(first_inside(&top, Path::new(folder), &index)?);
+            }
         }
+        match is_repository(&top, Path::new(&name))? {
+            true => repositories.insert(name),
+            false => paths.insert(name),
+        };
     }
     // What is further down in a repository leaves with everything else in it.
     let all = repositories.clone();
@@ -152,9 +169,15 @@ pub(super) fn refuse_switch(
     })?;
     match stop {
         None => Ok(()),
-        Some(Stop::Repository(Mixed { path, submodule })) => {
-            Err(SwitchError::RepositoryInTheWay { path, submodule })
-        }
+        Some(Stop::Repository(Mixed {
+            path,
+            submodule,
+            tracked,
+        })) => Err(SwitchError::RepositoryInTheWay {
+            path,
+            submodule,
+            tracked,
+        }),
         Some(Stop::Files(own)) => Err(SwitchError::WouldOverwrite {
             paths: own.into_iter().map(|own| own.name).collect(),
         }),
@@ -206,6 +229,8 @@ fn stopped_by(
 struct Mixed {
     path: String,
     submodule: bool,
+    /// Whether git tracks files in the folder, which the move deletes.
+    tracked: bool,
 }
 
 /// The git repositories of their own that the move would put files below or a submodule at. Files
@@ -215,6 +240,7 @@ fn mixed_with(top: &Path, moved: &Moved, opts: &GitOptions) -> Result<Vec<Mixed>
     let mixed = |own: &Path, submodule| Mixed {
         path: shown(own),
         submodule,
+        tracked: false,
     };
     let (mut found, mut below) = (Vec::new(), Vec::new());
     // Each folder once, so a large pull pays by the folder and not by the file.
@@ -254,11 +280,14 @@ fn mixed_with(top: &Path, moved: &Moved, opts: &GitOptions) -> Result<Vec<Mixed>
         {
             continue;
         }
+        // At the same commit it would still miss the files that the move deletes.
+        let tracked = any_below(top, &new.rel, &moved.deleted)?;
         // At another commit the next commit would send that one as the team's. The copy that a switch
         // away from this submodule left here is where it belongs.
-        let head = settle::full_id(&top.join(&new.rel), "HEAD", opts).map_err(from_git)?;
-        if head.as_ref() != Some(commit) {
-            found.push(mixed(&new.rel, true));
+        let in_place = || settle::full_id(&top.join(&new.rel), "HEAD", opts).map_err(from_git);
+        if tracked || in_place()?.as_ref() != Some(commit) {
+            let mixed = mixed(&new.rel, true);
+            found.push(Mixed { tracked, ..mixed });
         }
     }
     Ok(found)
@@ -282,10 +311,35 @@ fn in_submodule<'a>(
     Ok(None)
 }
 
-/// Whether a `.git` lies in the folder `rel`. A link to one is a file, which is moved as it is.
+/// Whether a `.git` lies in the folder `rel`. Behind a link it is outside: git replaces the link, which
+/// counts as a file, and leaves what it leads to alone.
 fn is_repository(top: &Path, rel: &Path) -> Result<bool, SyncError> {
-    let link = || top.join(rel).symlink_metadata().map(|at| at.is_symlink());
-    Ok(entry(top, &rel.join(".git"))?.is_some() && !link().map_err(|e| no_look(rel, &e))?)
+    if entry(top, &rel.join(".git"))?.is_none() {
+        return Ok(false);
+    }
+    for part in [rel].into_iter().chain(twins::above(rel)) {
+        let meta = top.join(part).symlink_metadata();
+        if meta.map_err(|e| no_look(part, &e))?.is_symlink() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether one of `paths` is below `folder`, be it under another name on a disk that takes both for
+/// one.
+fn any_below<'a>(
+    top: &Path,
+    folder: &Path,
+    paths: impl IntoIterator<Item = &'a PathBuf>,
+) -> Result<bool, SyncError> {
+    let depth = folder.components().count();
+    let mut folders = BTreeSet::new();
+    for path in paths {
+        folders.extend(twins::above(path).find(|above| above.components().count() == depth));
+    }
+    let folders: Vec<PathBuf> = folders.into_iter().map(Path::to_owned).collect();
+    Ok(same_place(top, folder, &folders)?.is_some())
 }
 
 /// The one of `names` that is the entry of the disk at `rel`, be it under another name on a disk
@@ -598,7 +652,8 @@ fn own_in_submodule(
 }
 
 /// The first file at or below `rel` that the index does not have; a repository of its own there is
-/// named by its folder. `None` when nothing would be lost. No link is followed.
+/// named by its folder, or by its `.git` when the index has files in that folder. `None` when nothing
+/// would be lost. No link is followed.
 fn first_own(top: &Path, rel: &Path, index: &Index<'_>) -> Result<Option<String>, SyncError> {
     let at = top.join(rel);
     match at.symlink_metadata() {
@@ -616,12 +671,15 @@ fn first_own(top: &Path, rel: &Path, index: &Index<'_>) -> Result<Option<String>
         return own_in_submodule(top, rel, Path::new(""), index);
     }
     if entry(top, &rel.join(".git"))?.is_some() {
-        return Ok(Some(shown(rel)));
+        return Ok(Some(match any_below(top, rel, index.paths.keys())? {
+            true => format!("{}/.git", shown(rel)),
+            false => shown(rel),
+        }));
     }
     first_inside(top, rel, index)
 }
 
-/// [`first_own`] for everything in the folder `rel`, in the order of the names.
+/// [`first_own`] for everything in the folder `rel` but its `.git`, in the order of the names.
 fn first_inside(top: &Path, rel: &Path, index: &Index<'_>) -> Result<Option<String>, SyncError> {
     let list = || -> io::Result<Vec<OsString>> {
         let names = fs::read_dir(top.join(rel))?.map(|entry| Ok(entry?.file_name()));
@@ -630,8 +688,8 @@ fn first_inside(top: &Path, rel: &Path, index: &Index<'_>) -> Result<Option<Stri
     let mut names = list().map_err(|e| no_look(rel, &e))?;
     names.sort();
     for name in names {
-        // At the top of a submodule this file only says where its repository is.
-        if rel.as_os_str().is_empty() && name == ".git" {
+        // In a submodule this file only says where its repository is; anywhere else it is named alone.
+        if name == ".git" {
             continue;
         }
         if let Some(own) = first_own(top, &rel.join(name), index)? {

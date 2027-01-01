@@ -151,12 +151,14 @@ pub enum SyncError {
     },
     /// The move would put files or a submodule into this folder, which is a git repository of its
     /// own; nothing was changed.
-    #[error("{}", nested::in_the_way_text("your team", path, *submodule))]
+    #[error("{}", nested::in_the_way_text("your team", path, *submodule, *tracked))]
     RepositoryInTheWay {
         /// Relative to the repository's top folder.
         path: String,
         /// Whether a submodule would come to the folder itself, not files below it.
         submodule: bool,
+        /// Whether git tracks files in the folder, so that only its `.git` has to leave.
+        tracked: bool,
     },
     /// The branch and its upstream share no commit; nothing was changed.
     #[error(
@@ -182,8 +184,8 @@ pub enum SyncError {
         /// The command that takes the dropped commits out.
         way: Box<WayOut>,
         /// Files that git does not track and the command would replace or delete, and a git
-        /// repository of its own that it would write into; they have to be moved first. Relative to
-        /// the repository's top folder.
+        /// repository of its own that it would write into; they have to be moved first. One in a folder
+        /// with tracked files is named by its `.git`. Relative to the repository's top folder.
         paths: Vec<String>,
         /// Those of `paths` that are git repositories of their own, which have to be emptied but stay.
         repositories: Box<[String]>,
@@ -236,36 +238,57 @@ fn in_the_way_text(paths: &[String]) -> String {
 }
 
 /// What to move before the command may run, one kind to a line. A repository's folder stays: git may
-/// have a submodule there, and would show the folder as deleted.
+/// have a submodule there, and would show the folder as deleted. So do the tracked files of a folder
+/// that is named by its `.git`.
 fn move_first_text(paths: &[String], repositories: &[String]) -> String {
-    let files: Vec<String> = paths
-        .iter()
-        .filter(|path| !repositories.contains(path))
-        .cloned()
-        .collect();
-    let mut text = "\n".to_owned();
+    let (mut files, mut tracked) = (Vec::new(), Vec::new());
+    for path in paths.iter().filter(|path| !repositories.contains(path)) {
+        match path.strip_suffix("/.git") {
+            Some(folder) => tracked.push(folder.to_owned()),
+            None => files.push(path.clone()),
+        }
+    }
+    let mut asks = Vec::new();
     if !files.is_empty() {
         let them = if files.len() == 1 { "it" } else { "them" };
-        text.push_str(&format!(
-            "First move {} to another folder: git does not track {them}, and the command would \
-             write there.\n",
+        asks.push(format!(
+            "move {} to another folder: git does not track {them}, and the command would write \
+             there.",
             path_list(&files)
         ));
     }
-    let start = if files.is_empty() { "First" } else { "Then" };
+    match &tracked[..] {
+        [] => {}
+        [one] => asks.push(format!(
+            "move {one}/.git to another folder and leave the other files in {one} where they are: \
+             {one} is a git repository of its own, and the command would write there."
+        )),
+        _ => asks.push(format!(
+            "move the .git in each of these folders to a folder of its own and leave their other \
+             files where they are: {}. Each is a git repository of its own, and the command would \
+             write there.",
+            path_list(&tracked)
+        )),
+    }
     match repositories {
         [] => {}
-        [one] => text.push_str(&format!(
-            "{start} move everything in {one} to another folder, hidden files too, and leave {one} \
-             itself empty: it is a git repository of its own, and the command would write there.\n"
+        [one] => asks.push(format!(
+            "move everything in {one} to a folder outside the collection, hidden files too and .git \
+             last, and leave {one} itself empty: it is a git repository of its own, and the command \
+             would write there."
         )),
         // In one folder together their `.git` would collide.
-        _ => text.push_str(&format!(
-            "{start} move everything in each of these folders to another folder of its own, hidden \
-             files too, and leave the folders themselves empty: {}. Each is a git repository of its \
-             own, and the command would write there.\n",
+        _ => asks.push(format!(
+            "move everything in each of these folders to a folder of its own outside the collection, \
+             hidden files too and .git last, and leave the folders themselves empty: {}. Each is a \
+             git repository of its own, and the command would write there.",
             path_list(repositories)
         )),
+    }
+    let mut text = "\n".to_owned();
+    for (at, ask) in asks.iter().enumerate() {
+        let start = if at == 0 { "First" } else { "Then" };
+        text.push_str(&format!("{start} {ask}\n"));
     }
     text
 }

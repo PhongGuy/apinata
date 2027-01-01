@@ -718,12 +718,14 @@ pub enum SwitchError {
     },
     /// The move would put files or a submodule into this folder, which is a git repository of its
     /// own; nothing was changed.
-    #[error("{}", nested::in_the_way_text("the branch", path, *submodule))]
+    #[error("{}", nested::in_the_way_text("the branch", path, *submodule, *tracked))]
     RepositoryInTheWay {
         /// Relative to the repository's top folder.
         path: String,
         /// Whether a submodule would come to the folder itself, not files below it.
         submodule: bool,
+        /// Whether git tracks files in the folder, so that only its `.git` has to leave.
+        tracked: bool,
     },
     /// Another git process holds the repository's lock file at `lock`.
     #[error("{}", busy_message(lock))]

@@ -16,7 +16,9 @@ use crate::rewritten_history::{
 use crate::secret_renames::{env, env_with_host, names, row};
 use crate::team_auth::TOKEN;
 use crate::team_rebase::half_done::{NEW, plain, text};
-use crate::team_rebase::nested::{empty, remove_submodule, with_submodule};
+use crate::team_rebase::nested::{
+    empty, remove_submodule, tracked_for_a_submodule, with_submodule,
+};
 use crate::team_rebase::{base_with, teammate};
 
 use std::path::{Path, PathBuf};
@@ -902,6 +904,31 @@ fn a_repository_in_the_way_stops_sync_once_and_goes_on() {
         let col = with_submodule(&sb);
         remove_submodule(&sb, &[("sub/new.yml", Some("theirs\n"))]);
         stops_once_and_goes_on(&sb, &col, "sub", role);
+    }
+}
+
+/// Sync would send it as a deletion if the tracked files left the folder, so only `.git` goes.
+#[test]
+fn the_git_of_a_tracked_folder_leaves_and_nothing_is_sent() {
+    for role in [Role::Write, Role::Read] {
+        for at_mine in [false, true] {
+            let sb = Sandbox::new();
+            let (col, tip) = tracked_for_a_submodule(&sb, at_mine);
+            let sync = start(config(&sb, &col, role));
+            let asks = "Move api/.git to another folder and leave the other files in api where";
+            wait("the refusal", || {
+                matches!(sync.status().state, TeamState::Blocked(Block::InTheWay { message })
+                    if message.contains(asks))
+            });
+            assert!(col.join("api/r.yml").is_file());
+            std::fs::rename(col.join("api/.git"), sb.path().join("api.git")).unwrap();
+            sync.changed();
+            wait("the pull", || rev(&sb, &col, "HEAD") == tip);
+            wait("rest", || at_rest(&sync));
+            assert_eq!(rev(&sb, &sb.path().join("origin.git"), "main"), tip);
+            assert_eq!(rev(&sb, &col, "HEAD"), tip);
+            assert!(crate::git_sync::clean(&sb, &col));
+        }
     }
 }
 
