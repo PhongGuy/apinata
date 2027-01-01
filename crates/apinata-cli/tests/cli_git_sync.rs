@@ -199,9 +199,9 @@ fn a_switch_leaves_my_files_around_a_submodule_alone() {
             "sub",
             "sub/x",
             "sub/x/f.log",
-            "error: Nothing was changed: the branch has files in sub, but the folder sub on this \
-             computer is a git repository of its own. Going on could change what your team has \
-             there. Move everything in it to a folder outside your collection's git repository, \
+            "error: Nothing was changed: the branch has one or more files in the place of sub, \
+             but the folder sub on this computer is a git repository of its own. Going on could \
+             change what your team has there or what you have in that folder. Move everything in it to a folder outside your collection's git repository, \
              hidden files too and .git last, and leave sub itself empty. Then try again.\n",
         ),
     ] {

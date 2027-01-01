@@ -3,10 +3,11 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::dotenv::printed;
-use super::settle::{full_id, rel_path};
+use super::settle::{full_id, rel_path, top_folder};
 use super::{GitError, GitOptions, nested, run, team_tips};
 
 /// What a commit or stage did with submodules that are at another commit than the branch has. Names
@@ -253,6 +254,48 @@ impl Look {
     }
 }
 
+/// The path in a porcelain v1 `entry` about an unstaged change of what may be a submodule, from the
+/// repository's top folder. `root` is the collection's folder, which may lie below the top, so a
+/// folder of that name in `root` or in any folder above it is enough here. [`none_moved`] is exact.
+pub(super) fn changed<'e>(entry: &'e [u8], root: &Path) -> Option<&'e [u8]> {
+    let path = entry.strip_prefix(b" M ")?;
+    let rel = rel_path(path).ok()?;
+    // Only the real path has the top folder above it when `root` is relative or a link.
+    let root = fs::canonicalize(root).ok()?;
+    let mut above = root.ancestors();
+    above
+        .any(|folder| real_folder(&folder.join(&rel)))
+        .then_some(path)
+}
+
+/// Whether all `paths`, as [`changed`] found them, are submodules that the person didn't move.
+/// Without any path git isn't asked.
+pub(super) fn none_moved(
+    paths: &[&[u8]],
+    root: &Path,
+    options: &GitOptions,
+) -> Result<bool, GitError> {
+    if paths.is_empty() {
+        return Ok(true);
+    }
+    let top = top_folder(root, options)?;
+    // A folder above the repository may have the name of an edited file.
+    for path in paths {
+        if !real_folder(&top.join(rel_path(path)?)) {
+            return Ok(false);
+        }
+    }
+    let submodules: Vec<Vec<u8>> = paths.iter().map(|path| path.to_vec()).collect();
+    let look = look(&top, &submodules, options)?;
+    // One deleted since the status is a change too.
+    Ok(look.moved.is_empty() && look.gone.is_empty())
+}
+
+/// Whether `path` is a folder and no link to one.
+fn real_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|found| found.is_dir())
+}
+
 /// What to tell about the submodules that a commit or stage looked at; `taken` says that the moved
 /// ones are now committed or staged.
 pub(super) fn notes(top: &Path, look: &Look, taken: bool, options: &GitOptions) -> SubmoduleNotes {
@@ -277,21 +320,29 @@ fn behind(top: &Path, moved: &[Moved], options: &GitOptions) -> Vec<String> {
     let mut behind = Vec::new();
     // One that the branch never had lacks no update of the team's.
     for one in moved.iter().filter(|one| !one.new) {
-        let contains = match git_dir(&one.path) {
-            Some(dir) => {
-                let ask = ["merge-base", "--is-ancestor", &one.index, "HEAD"];
-                let mut args = vec![dir];
-                args.extend(ask.map(OsString::from));
-                // The commit stands by now, so a call that fails only names it.
-                run::git(&args, top, options).is_ok_and(|out| out.status.success())
-            }
-            None => false,
-        };
-        if !contains {
+        // The commit stands by now, so a call that fails only names it.
+        if !contains(top, &one.path, "HEAD", &one.index, options) {
             behind.push(String::from_utf8_lossy(&one.path).into_owned());
         }
     }
     behind
+}
+
+/// Whether the commit `newer` contains `older`, both as the submodule at `path` names them. False
+/// too when git can't tell, as without one of them.
+pub(super) fn contains(
+    top: &Path,
+    path: &[u8],
+    newer: &str,
+    older: &str,
+    options: &GitOptions,
+) -> bool {
+    let Some(dir) = git_dir(path) else {
+        return false;
+    };
+    let mut args = vec![dir];
+    args.extend(["merge-base", "--is-ancestor", older, newer].map(OsString::from));
+    run::git(&args, top, options).is_ok_and(|out| out.status.success())
 }
 
 /// Lists the named submodules at another commit, deleted or replaced, whatever the settings hide.

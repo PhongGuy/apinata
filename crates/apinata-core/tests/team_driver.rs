@@ -939,6 +939,50 @@ fn a_repository_of_its_own_is_named_and_sync_goes_on() {
     wait("the end of it", || sync.status().left_out.is_empty());
 }
 
+/// The folder stays where it is, so git goes on showing it as changed. That starts no commit or pull.
+#[test]
+fn a_submodule_left_behind_is_named_and_sync_rests() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for role in [Role::Write, Role::Read] {
+        let sb = Sandbox::new();
+        let (col, ids) = shared_submodule(&sb, "sub");
+        team_moves(&sb, "sub", &ids[2]);
+        let told = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&told);
+        let config = config(&sb, &col, role).base_options(sb.options_ago(50));
+        let seen = move |_: &apinata_core::team::TeamStatus| {
+            counted.fetch_add(1, Ordering::SeqCst);
+        };
+        let sync = TeamSync::start(config, Box::new(seen));
+        let at = |id: &String| rev(&sb, &col, "HEAD:sub") == *id && at_rest(&sync);
+        wait("their update", || at(&ids[2]));
+        if role == Role::Write {
+            write(&col, "mine.txt", "mine\n");
+            sync.changed();
+            wait("my change there", || origin_has(&sb, "mine.txt", "mine"));
+            wait("the name", || sync.status().submodules.left_out == ["sub"]);
+        }
+        team_moves(&sb, "sub", &ids[3]);
+        sync.remote_moved(None);
+        wait("their second update", || at(&ids[3]));
+        let sent = origin(&sb, &["rev-parse", "main:sub"]).unwrap();
+        assert_eq!(sent.trim(), ids[3]);
+        let want: &[&str] = if role == Role::Write { &["sub"] } else { &[] };
+        assert_eq!(sync.status().submodules.left_out, want, "{role:?}");
+        // One more look finds nothing to do. Each pause is longer than several debounces, so a loop
+        // would go on telling in the second one.
+        let head = rev(&sb, &col, "HEAD");
+        sync.changed();
+        std::thread::sleep(Duration::from_millis(500));
+        wait("rest", || at_rest(&sync));
+        let before = told.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(told.load(Ordering::SeqCst), before, "{role:?}");
+        assert_eq!(rev(&sb, &col, "HEAD"), head, "{role:?}");
+    }
+}
+
 #[test]
 fn a_renamed_submodule_left_behind_is_named() {
     let sb = Sandbox::new();

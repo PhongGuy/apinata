@@ -14,6 +14,7 @@ use super::redact_url;
 use super::repo_lock::git_dir;
 use super::settle::{self, MoveLock, Waiting};
 use super::stream::{CancelFlag, StreamError, git_stream};
+use super::submodules;
 use super::team_tips;
 use super::write::write_timeout;
 use super::{
@@ -660,7 +661,8 @@ pub(super) enum Untracked {
 /// The checks every switch, pull, rebase and squash makes first, after undoing a pull that
 /// was cut off: `root` is in a repository and nothing in it changed, untracked files aside when
 /// `untracked` allows them. An untracked folder that is a git repository of its own is no change
-/// either; whether the move would write into it is the caller's to check. Porcelain v1 reports the
+/// either; whether the move would write into it is the caller's to check. Nor is a submodule that
+/// the person didn't move: the move leaves its folder alone. Porcelain v1 reports the
 /// whole repository, so a change outside `root` also counts. An `add -N` path gone from disk and
 /// missing from `HEAD` is no change: git switches over it, and refuses in its own words if the
 /// target holds that path. A staged new file gone from disk (`AD`) is a change with a row in the
@@ -684,7 +686,7 @@ pub(super) fn ready(
     }
     // Only ` D` can be excused, so any other entry ends the scan before a rename's second field.
     let mut gone: Vec<&[u8]> = Vec::new();
-    let mut folders = false;
+    let (mut folders, mut submodules) = (false, Vec::new());
     for entry in status.stdout.split(|&b| b == 0).filter(|e| !e.is_empty()) {
         if untracked == Untracked::Allow && entry.starts_with(b"?? ") {
             continue;
@@ -693,23 +695,30 @@ pub(super) fn ready(
             folders = true;
             continue;
         }
+        if let Some(path) = submodules::changed(entry, root) {
+            submodules.push(path);
+            continue;
+        }
         gone.push(entry.strip_prefix(b" D ").ok_or(SwitchError::Dirty)?);
     }
     // A folder of new files looks the same in the status.
     if folders && !nested::only_repositories(root, opts).map_err(from_git)? {
         return Err(SwitchError::Dirty);
     }
-    if gone.is_empty() {
-        return Ok(());
+    if !gone.is_empty() {
+        let born = ["rev-parse", "--verify", "-q", "HEAD"];
+        let born = run::git(&born, root, opts).map_err(from_git)?;
+        let in_head = match born.status.success() {
+            true => head_paths(root, opts).ok_or(SwitchError::Dirty)?,
+            false => HashSet::new(),
+        };
+        if gone.iter().any(|path| in_head.contains(*path)) {
+            return Err(SwitchError::Dirty);
+        }
     }
-    let born = run::git(&["rev-parse", "--verify", "-q", "HEAD"], root, opts).map_err(from_git)?;
-    let in_head = match born.status.success() {
-        true => head_paths(root, opts).ok_or(SwitchError::Dirty)?,
-        false => HashSet::new(),
-    };
-    match gone.iter().any(|path| in_head.contains(*path)) {
-        true => Err(SwitchError::Dirty),
-        false => Ok(()),
+    match submodules::none_moved(&submodules, root, opts).map_err(from_git)? {
+        true => Ok(()),
+        false => Err(SwitchError::Dirty),
     }
 }
 
@@ -734,12 +743,13 @@ pub enum SwitchError {
         paths: Vec<String>,
     },
     /// The move would put files or a submodule into this folder, which is a git repository of its
-    /// own; nothing was changed.
+    /// own, or a file in the place of this submodule, whose folder may have a commit that the team's
+    /// lacks; nothing was changed.
     #[error("{}", nested::in_the_way_text("the branch", path, *submodule, *tracked))]
     RepositoryInTheWay {
         /// Relative to the repository's top folder.
         path: String,
-        /// Whether a submodule would come to the folder itself, not files below it.
+        /// Whether a submodule would come to the folder itself, not files.
         submodule: bool,
         /// Whether git tracks files in the folder, so that only its `.git` has to leave.
         tracked: bool,

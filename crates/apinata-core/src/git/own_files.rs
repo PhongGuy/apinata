@@ -12,13 +12,15 @@ use super::branch::{self, Untracked};
 use super::dotenv::printed;
 use super::nested;
 use super::settle::{self, shown};
+use super::submodules::contains;
 use super::sync::{failed, from_git, from_switch};
 use super::twins::{self, Entry};
 use super::{GitOptions, SwitchError, SyncError, run};
 
 /// `InTheWay` when moving the files from `local` to `target` would replace a file of the person's
 /// that git does not track here, `RepositoryInTheWay` when it would write into a git repository of
-/// its own; `Dirty` when git also shows changes. Changes nothing.
+/// its own or replace a submodule that may have a commit of the person's; `Dirty` when git also
+/// shows changes. Changes nothing.
 pub(super) fn refuse_own(
     root: &Path,
     local: &str,
@@ -149,7 +151,8 @@ pub(super) fn lost_to_a_command(
 
 /// `WouldOverwrite` when a switch from HEAD to `target` would replace a file that git does not
 /// track here, which git itself does without a word in and around submodules, and
-/// `RepositoryInTheWay` when it would write into a git repository of its own. Changes nothing.
+/// `RepositoryInTheWay` when it would write into a git repository of its own or replace a submodule
+/// that may have a commit of the person's. Changes nothing.
 pub(super) fn refuse_switch(
     root: &Path,
     target: &str,
@@ -225,7 +228,8 @@ fn stopped_by(
     Ok((!own.is_empty()).then_some(Stop::Files(own)))
 }
 
-/// A git repository of its own in the way of a move: files would go below it, or a submodule to it.
+/// A git repository of its own in the way of a move: files would go below it or replace it, or a
+/// submodule would come to it.
 struct Mixed {
     path: String,
     submodule: bool,
@@ -233,7 +237,8 @@ struct Mixed {
     tracked: bool,
 }
 
-/// The git repositories of their own that the move would put files below or a submodule at. Files
+/// The git repositories of their own that the move would put files below or a submodule at, and the
+/// submodules that a file would replace although they may have a commit that the team's lacks. Files
 /// may go into one that git ignores and into a tracked folder with a `.git`, so git is asked for its
 /// list, but only when a `.git` lies above something new.
 fn mixed_with(top: &Path, moved: &Moved, opts: &GitOptions) -> Result<Vec<Mixed>, SyncError> {
@@ -271,6 +276,15 @@ fn mixed_with(top: &Path, moved: &Moved, opts: &GitOptions) -> Result<Vec<Mixed>
             }
         }
     }
+    for old in &moved.left {
+        // Without a file in its place the folder stays, and with it what was committed there.
+        if is_repository(top, &old.rel)?
+            && is_replaced(top, &old.rel, &moved.new)?
+            && !contains(top, &old.name, &old.commit, "HEAD", opts)
+        {
+            found.push(mixed(&old.rel, false));
+        }
+    }
     for new in &moved.new {
         let Some(commit) = &new.arrives else {
             continue;
@@ -291,6 +305,18 @@ fn mixed_with(top: &Path, moved: &Moved, opts: &GitOptions) -> Result<Vec<Mixed>
         }
     }
     Ok(found)
+}
+
+/// Whether one of the `new` files comes to the folder `rel` or to one above it.
+fn is_replaced(top: &Path, rel: &Path, new: &[New]) -> Result<bool, SyncError> {
+    let files = new.iter().filter(|new| !new.submodule);
+    let files: Vec<PathBuf> = files.map(|new| new.rel.clone()).collect();
+    for part in [rel].into_iter().chain(twins::above(rel)) {
+        if same_place(top, part, &files)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The name of `folder` when it is one of `submodules` or further down in one, where git lists
@@ -469,8 +495,17 @@ struct New {
     file: Option<Blob>,
 }
 
+/// A submodule that only the first of the two commits has at this path.
+struct Left {
+    /// The path as git has it.
+    name: Vec<u8>,
+    rel: PathBuf,
+    commit: String,
+}
+
 struct Moved {
     new: Vec<New>,
+    left: Vec<Left>,
     /// The paths that only the first of the two commits has.
     deleted: Vec<PathBuf>,
     /// Those of them that are submodules.
@@ -492,12 +527,24 @@ fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Mov
         "--",
     ];
     let raw = printed(&args, top, opts).map_err(from_git)?;
-    let (mut new, mut deleted, mut submodules) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut new, mut left) = (Vec::new(), Vec::new());
+    let (mut deleted, mut submodules) = (Vec::new(), Vec::new());
     for change in changes(&raw)? {
         let Change { mode, path, .. } = change;
         let over_submodule = change.old_mode == SUBMODULE;
         let is_file = matches!(mode, b"100644" | b"100755") && !over_submodule;
         let id = || String::from_utf8_lossy(change.id).into_owned();
+        // A name this system cannot have is at no path here.
+        if over_submodule
+            && mode != SUBMODULE
+            && let Ok(rel) = settle::rel_path(path)
+        {
+            left.push(Left {
+                name: path.to_vec(),
+                rel,
+                commit: String::from_utf8_lossy(change.old_id).into_owned(),
+            });
+        }
         match change.letter {
             b"T" | b"M" if !over_submodule => {}
             b"A" | b"T" | b"M" => new.push(New {
@@ -523,6 +570,7 @@ fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Mov
     }
     Ok(Moved {
         new,
+        left,
         deleted,
         submodules,
     })
@@ -532,6 +580,7 @@ fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Mov
 struct Change<'a> {
     old_mode: &'a [u8],
     mode: &'a [u8],
+    old_id: &'a [u8],
     id: &'a [u8],
     letter: &'a [u8],
     path: &'a [u8],
@@ -543,13 +592,14 @@ fn changes(raw: &[u8]) -> Result<Vec<Change<'_>>, SyncError> {
     while let Some(meta) = fields.next() {
         // `:<old mode> <new mode> <old id> <new id> <letter>`, then the path.
         let parts: Vec<_> = meta.split(|&b| b == b' ').collect();
-        let ([old_mode, mode, _, id, letter], Some(path)) = (&parts[..], fields.next()) else {
+        let ([old_mode, mode, old_id, id, letter], Some(path)) = (&parts[..], fields.next()) else {
             let text = "git listed the changed files in an unknown way";
             return Err(failed(text.to_owned()));
         };
         changes.push(Change {
             old_mode: old_mode.strip_prefix(b":").unwrap_or(old_mode),
             mode,
+            old_id,
             id,
             letter,
             path,

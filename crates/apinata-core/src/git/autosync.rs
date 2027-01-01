@@ -518,8 +518,9 @@ fn new_files_left(why: &str, advice: &str) -> GitError {
     ))
 }
 
-/// Whether `status --porcelain` lists any change that [`commit_all`] would take; ignored files and
-/// untracked folders that are git repositories of their own do not count.
+/// Whether `status --porcelain` lists any change that [`commit_all`] would take; ignored files,
+/// untracked folders that are git repositories of their own and submodules that the person didn't
+/// move do not count.
 pub fn is_dirty(root: &Path, opts: &GitOptions) -> Result<bool, GitError> {
     check_root(root)?;
     // Untracked files are named explicitly so a user's `status.showUntrackedFiles=no` cannot hide
@@ -529,15 +530,21 @@ pub fn is_dirty(root: &Path, opts: &GitOptions) -> Result<bool, GitError> {
     if !out.status.success() {
         return Err(out.failed(&args));
     }
-    let mut entries = out.stdout.split(|&b| b == 0).filter(|e| !e.is_empty());
-    match entries.next() {
-        None => Ok(false),
-        // Git names a folder of new files and one that only holds such a repository alike.
-        Some(first) if branch::new_folder(first) && entries.all(branch::new_folder) => {
-            Ok(!nested::only_repositories(root, opts)?)
+    let (mut folders, mut submodules) = (false, Vec::new());
+    for entry in out.stdout.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+        if branch::new_folder(entry) {
+            folders = true;
+        } else if let Some(path) = submodules::changed(entry, root) {
+            submodules.push(path);
+        } else {
+            return Ok(true);
         }
-        Some(_) => Ok(true),
     }
+    // Git names a folder of new files and one that only holds such a repository alike.
+    if folders && !nested::only_repositories(root, opts)? {
+        return Ok(true);
+    }
+    Ok(!submodules::none_moved(&submodules, root, opts)?)
 }
 
 /// One call that changes the repository, its failure carrying git's text.

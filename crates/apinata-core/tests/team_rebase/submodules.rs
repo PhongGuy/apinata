@@ -1,6 +1,8 @@
 //! Submodules whose folder is at another commit than the branch has: who moved, what a commit of
 //! everything takes, and what goes on beside them.
 
+use super::half_done::{marked, snapshot, text};
+use super::nested::empty;
 use super::*;
 use crate::git_support::SCRUBBED;
 #[cfg(unix)]
@@ -9,7 +11,9 @@ use crate::git_sync::{logged, wrapped};
 use std::io::Write as _;
 use std::process::{Command, Output, Stdio};
 
-use apinata_core::{GitOptions, commit_all, squash_unpushed, stage};
+use apinata_core::{
+    GitOptions, SwitchError, branches, commit_all, is_dirty, squash_unpushed, stage, switch_branch,
+};
 
 const ALLOW: &str = "protocol.file.allow=always";
 
@@ -1031,4 +1035,311 @@ fn stage_all_says_nothing_about_a_submodule_i_added() {
     checkout(&sb, 5000, &col.join("sub"), &ids[0]);
     let done = stage(&col, &["."], &sb.options_ago(4000)).unwrap();
     assert_eq!(done.submodules, Default::default());
+}
+
+#[test]
+fn a_second_pull_passes_over_a_submodule_left_behind() {
+    for (way, pull) in PULLS.into_iter().enumerate() {
+        let sb = Sandbox::new();
+        let (col, ids) = shared_submodule(&sb, "sub");
+        for (ago, to) in [(6000, &ids[2]), (5000, &ids[3])] {
+            team_moves(&sb, "sub", to);
+            pull(&sb, &col, &sb.options_ago(ago));
+            assert_eq!(rev(&sb, &col, "HEAD:sub"), *to);
+            assert!(!is_dirty(&col, &sb.options()).unwrap());
+        }
+        // With an edit in the submodule and a commit of mine, which the plain pull can't replay.
+        write(&col, "sub/s.yml", "an edit inside\n");
+        save(&sb, 4000, &col);
+        if way == 1 {
+            sb.git(&col, &["push", "-q"]);
+        }
+        team_moves(&sb, "sub", &ids[2]);
+        pull(&sb, &col, &sb.options_ago(3000));
+        assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[2]);
+        assert_eq!(text(&col, "sub/s.yml"), "an edit inside\n");
+        assert_eq!(rev(&sb, &col.join("sub"), "HEAD"), ids[1]);
+    }
+}
+
+/// The status names a path from the repository's top, and the collection is a folder below it.
+#[test]
+fn a_collection_in_a_subfolder_goes_on_beside_it() {
+    for rel in ["col/d/sub", "beside"] {
+        for pull in PULLS {
+            let sb = Sandbox::new();
+            let (top, ids) = shared_submodule(&sb, rel);
+            teammate(&sb, &[("col/r.yml", Some("r\n"))]);
+            pull_by_hand(&sb, 7000, &top);
+            let col = top.join("col");
+            for (ago, to) in [(6000, &ids[2]), (5000, &ids[3])] {
+                team_moves(&sb, rel, to);
+                pull(&sb, &col, &sb.options_ago(ago));
+                assert_eq!(rev(&sb, &top, &format!("HEAD:{rel}")), *to);
+                assert!(!is_dirty(&col, &sb.options()).unwrap(), "{rel}");
+            }
+            checkout(&sb, 4000, &top.join(rel), &ids[0]);
+            assert!(is_dirty(&col, &sb.options()).unwrap(), "{rel}");
+        }
+    }
+}
+
+/// A folder above the repository has the name of a file I edited.
+#[test]
+fn an_edited_file_is_never_taken_for_a_submodule() {
+    let sb = Sandbox::new();
+    let (col, _) = shared_submodule(&sb, "sub");
+    write(&col, "a.txt", "mine\n");
+    fs::create_dir(col.parent().unwrap().join("a.txt")).unwrap();
+    assert!(is_dirty(&col, &sb.options()).unwrap());
+    let got = pull(&sb, &col, &sb.path().join("copies"));
+    assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
+}
+
+#[test]
+fn a_switch_passes_over_a_submodule_left_behind() {
+    let sb = Sandbox::new();
+    let (col, ids) = shared_submodule(&sb, "sub");
+    sb.git(&col, &["branch", "-q", "old"]);
+    team_moves(&sb, "sub", &ids[2]);
+    pull_by_hand(&sb, 6000, &col);
+    for (ago, name, at) in [(5000, "old", &ids[1]), (4000, "main", &ids[2])] {
+        let rows = branches(&col, &sb.options()).unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.local.as_deref() == Some(name))
+            .unwrap();
+        switch_branch(&col, row, &sb.options_ago(ago)).unwrap();
+        assert_eq!(rev(&sb, &col, "HEAD:sub"), *at);
+    }
+}
+
+#[test]
+fn a_submodule_i_moved_still_has_to_be_committed_first() {
+    let sb = Sandbox::new();
+    let (col, ids) = shared_submodule(&sb, "sub");
+    checkout(&sb, 5000, &col.join("sub"), &ids[2]);
+    assert!(is_dirty(&col, &sb.options()).unwrap());
+    let got = pull(&sb, &col, &sb.path().join("copies"));
+    assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
+}
+
+/// `git submodule update` without `--recursive` leaves the submodules of a submodule where they
+/// were. No commit here could change that.
+#[test]
+fn a_submodule_of_a_submodule_does_not_stop_sync() {
+    let sb = Sandbox::new();
+    let (col, _) = shared_submodule(&sb, "sub");
+    let (lib, inner) = (sb.path().join("lib"), sb.repo("inner"));
+    write(&inner, "i.yml", "1\n");
+    sb.commit_all(&inner, "one");
+    let url = inner.to_str().unwrap();
+    sb.git(&lib, &["-c", ALLOW, "submodule", "add", "-q", url, "in"]);
+    sb.commit_all(&lib, "with inner");
+    let update = |ago, recursive: bool| {
+        let to = rev(&sb, &lib, "HEAD");
+        sb.git(&sb.path().join("seed/sub"), &["-c", ALLOW, "fetch", "-q"]);
+        team_moves(&sb, "sub", &to);
+        pull_by_hand(&sb, ago, &col);
+        let mut args = vec!["-c", ALLOW, "submodule", "update", "-q", "--init"];
+        args.extend(recursive.then_some("--recursive"));
+        sb.git_ago(ago - 100, &col, &args);
+    };
+    update(7000, true);
+    assert!(clean(&sb, &col));
+    write(&inner, "i.yml", "2\n");
+    sb.commit_all(&inner, "two");
+    sb.git(
+        &lib.join("in"),
+        &["-c", ALLOW, "pull", "-q", "--ff-only", "origin", "main"],
+    );
+    sb.commit_all(&lib, "inner moved");
+    update(6000, false);
+    assert_eq!(sb.git(&col, &["status", "--porcelain"]), " M sub\n");
+    assert!(!is_dirty(&col, &sb.options()).unwrap());
+    assert!(
+        commit_all(&col, "m", &sb.options_ago(5000))
+            .unwrap()
+            .is_none()
+    );
+    teammate(&sb, &[("x.txt", Some("x\n"))]);
+    rebase_pull(
+        &col,
+        &sb.path().join("copies"),
+        &CancelFlag::new(),
+        &sb.options_ago(4000),
+    )
+    .unwrap();
+    assert!(col.join("x.txt").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_changed_file_is_dirty_after_one_call() {
+    let sb = Sandbox::new();
+    let (col, _) = shared_submodule(&sb, "sub");
+    write(&col, "a.txt", "mine\n");
+    let (opts, log) = wrapped(&sb, "looking", "none", ":", "");
+    assert!(is_dirty(&col, &opts).unwrap());
+    assert_eq!(logged(&log).lines().count(), 1);
+}
+
+/// The folder I open may be a link into the repository.
+#[cfg(unix)]
+#[test]
+fn a_collection_opened_through_a_link_goes_on_beside_it() {
+    let sb = Sandbox::new();
+    let (top, ids) = shared_submodule(&sb, "sub");
+    teammate(&sb, &[("col/r.yml", Some("r\n"))]);
+    pull_by_hand(&sb, 7000, &top);
+    let link = sb.path().join("link");
+    std::os::unix::fs::symlink(top.join("col"), &link).unwrap();
+    team_moves(&sb, "sub", &ids[2]);
+    pull_by_hand(&sb, 6000, &top);
+    assert!(!is_dirty(&link, &sb.options()).unwrap());
+    checkout(&sb, 5000, &top.join("sub"), &ids[3]);
+    assert!(is_dirty(&link, &sb.options()).unwrap());
+}
+
+/// The team takes the submodule `rel` away and puts a file at `file`.
+fn a_file_for(sb: &Sandbox, rel: &str, file: &str) -> String {
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["switch", "-q", "main"]);
+    sb.git(&seed, &["pull", "-q", "--ff-only", "origin", "main"]);
+    sb.git(&seed, &["rm", "-q", "-f", rel]);
+    // Git leaves the folder above it, empty.
+    let _ = fs::remove_dir(seed.join(file));
+    let tip = edit(sb, &seed, &[(file, Some("theirs\n"))]);
+    sb.git(&seed, &["push", "-q", "origin", "main"]);
+    tip
+}
+
+/// Every pull, and a switch to a branch at the team's commit.
+const MOVES: [&str; 4] = ["rebase", "pull", "squash", "switch"];
+
+/// Goes to the team's commit by `way`. An error is the folder that a refusal names, with what it
+/// says about a submodule coming there and about tracked files.
+fn go(sb: &Sandbox, way: &str, col: &Path, ago: u64) -> Result<(), (String, bool, bool)> {
+    let (copies, flag, opts) = (
+        sb.path().join("copies"),
+        CancelFlag::new(),
+        sb.options_ago(ago),
+    );
+    let done = match way {
+        "rebase" => rebase_pull(col, &copies, &flag, &opts).map(drop),
+        "pull" => apinata_core::pull(col, &flag, &opts).map(drop),
+        "squash" => squash_unpushed(col, "m", &copies, &flag, &opts).map(drop),
+        _ => {
+            sb.git(col, &["fetch", "-q"]);
+            sb.git(
+                col,
+                &["branch", "-q", "-f", "--no-track", "next", "origin/main"],
+            );
+            let rows = branches(col, &sb.options()).unwrap();
+            let next = rows
+                .iter()
+                .find(|row| row.local.as_deref() == Some("next"))
+                .unwrap();
+            return match switch_branch(col, next, &opts) {
+                Ok(_) => Ok(()),
+                Err(SwitchError::RepositoryInTheWay {
+                    path,
+                    submodule,
+                    tracked,
+                }) => Err((path, submodule, tracked)),
+                Err(other) => panic!("{other:?}"),
+            };
+        }
+    };
+    match done {
+        Ok(()) => Ok(()),
+        Err(SyncError::RepositoryInTheWay {
+            path,
+            submodule,
+            tracked,
+        }) => Err((path, submodule, tracked)),
+        Err(other) => panic!("{way}: {other:?}"),
+    }
+}
+
+/// `way` names the submodule `rel`, and everything stays as it was.
+fn refused(sb: &Sandbox, way: &str, col: &Path, rel: &str, ago: u64) {
+    let at = || {
+        let status = sb.git(col, &["status", "--porcelain=v2", "--branch"]);
+        let head = |line: &&str| !line.starts_with("# branch.ab");
+        let status: Vec<String> = status.lines().filter(head).map(str::to_owned).collect();
+        (status, rev(sb, &col.join(rel), "HEAD"), snapshot(col))
+    };
+    let before = at();
+    let got = go(sb, way, col, ago);
+    assert_eq!(got, Err((rel.to_owned(), false, false)), "{way}");
+    assert_eq!(at(), before, "{way}");
+    assert!(!marked(sb, col), "no move was recorded");
+}
+
+/// It isn't clear that I moved the submodule, so nothing stops for that. The file would still take
+/// the folder away, and with it the only place where I see my commit.
+#[test]
+fn a_file_for_a_submodule_with_a_commit_of_mine_is_refused() {
+    for (rel, file) in [("sub", "sub"), ("d/sub", "d")] {
+        for way in MOVES {
+            let sb = Sandbox::new();
+            let (col, ids) = shared_submodule(&sb, rel);
+            let sub = col.join(rel);
+            write(&sub, "s.yml", "mine\n");
+            sb.git_ago(7000, &sub, &["commit", "-q", "-a", "-m", "mine"]);
+            let mine = rev(&sb, &sub, "HEAD");
+            team_moves(&sb, rel, &ids[2]);
+            pull_by_hand(&sb, 6000, &col);
+            assert!(!is_dirty(&col, &sb.options()).unwrap(), "unclear");
+            let tip = a_file_for(&sb, rel, file);
+            refused(&sb, way, &col, rel, 5000);
+            // What the refusal says to do lets it through.
+            empty(&sb, &sub);
+            go(&sb, way, &col, 4000).unwrap();
+            assert_eq!(rev(&sb, &col, "HEAD"), tip);
+            assert_eq!(text(&col, file), "theirs\n");
+            assert_eq!(text(&sb.path().join("away"), "s.yml"), "mine\n");
+            let store = col.join(".git/modules").join(rel);
+            let kind = ["--git-dir=.", "--work-tree=.", "cat-file", "-t", &mine];
+            assert_eq!(sb.git(&store, &kind), "commit\n");
+        }
+    }
+}
+
+#[test]
+fn a_file_for_a_submodule_that_is_only_behind_goes_on() {
+    for (rel, file) in [("sub", "sub"), ("d/sub", "d")] {
+        for way in MOVES {
+            let sb = Sandbox::new();
+            let (col, ids) = shared_submodule(&sb, rel);
+            team_moves(&sb, rel, &ids[2]);
+            pull_by_hand(&sb, 6000, &col);
+            assert_eq!(rev(&sb, &col.join(rel), "HEAD"), ids[1]);
+            let tip = a_file_for(&sb, rel, file);
+            go(&sb, way, &col, 5000).unwrap();
+            assert_eq!(rev(&sb, &col, "HEAD"), tip, "{way}");
+            assert_eq!(text(&col, file), "theirs\n");
+            assert!(clean(&sb, &col));
+        }
+    }
+}
+
+/// No pull here fetches for a submodule, so the folder may not have the team's commit to compare
+/// with.
+#[test]
+fn a_file_for_a_submodule_that_cannot_be_compared_is_refused() {
+    for way in MOVES {
+        let sb = Sandbox::new();
+        let (col, _) = shared_submodule(&sb, "sub");
+        let lib = sb.path().join("lib");
+        write(&lib, "s.yml", "later\n");
+        sb.commit_all(&lib, "later");
+        let fetch = ["-c", ALLOW, "fetch", "-q"];
+        sb.git(&sb.path().join("seed/sub"), &fetch);
+        team_moves(&sb, "sub", &rev(&sb, &lib, "HEAD"));
+        PULLS[0](&sb, &col, &sb.options_ago(6000));
+        a_file_for(&sb, "sub", "sub");
+        refused(&sb, way, &col, "sub", 5000);
+    }
 }
