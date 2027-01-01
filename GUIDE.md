@@ -1368,7 +1368,7 @@ and need a system at least that new. The commands below install Linux x86_64;
 the other targets are in [Release files](#release-files).
 
 ```sh
-v=0.7.0 t=x86_64-unknown-linux-gnu
+v=0.7.1 t=x86_64-unknown-linux-gnu
 base=https://github.com/PhongGuy/apinata/releases/download/v$v
 curl -fsSL -O "$base/apinata-$v-$t.tar.gz" -O "$base/SHA256SUMS"
 sha256sum -c --ignore-missing SHA256SUMS
@@ -1401,7 +1401,7 @@ jobs:
   api:
     runs-on: ubuntu-24.04
     env:
-      APINATA_VERSION: 0.7.0
+      APINATA_VERSION: 0.7.1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1440,7 +1440,7 @@ In GitLab CI, with `API_TOKEN` as a masked CI/CD variable:
 api-tests:
   image: ubuntu:24.04
   variables:
-    APINATA_VERSION: "0.7.0"
+    APINATA_VERSION: "0.7.1"
   before_script:
     - apt-get update -qq
     - apt-get install -y -qq --no-install-recommends ca-certificates curl
@@ -2809,6 +2809,16 @@ the tab turns into the request's own tab, and a request tab whose file breaks on
 disk turns into the read-only tab instead of closing. A tab with unsaved edits keeps
 its banner. A folder that cannot be read is listed too, with Show in file manager.
 
+A single click on a request in the sidebar opens it in a preview tab, with its name in
+italics, and the next request you click takes its place. Double-click the request or
+press Enter on it to keep the tab. Editing it, typing in one of its boxes or starting a
+session in it keeps it too. To keep every tab you open, turn off Single clicks open
+preview tabs on the General page of Preferences.
+
+Save changes automatically, on the same page, saves a file about a second after your
+last edit. It is off by default. A new request you never saved, a file that changed on
+disk, a file with edits held back and one with text still typed in a box wait for you.
+
 When a file that changed on disk is reloaded while you type in it, the app holds
 those edits back and shows a banner with Apply mine and Discard. Saving does not
 answer it: the edits stay until you choose.
@@ -2816,6 +2826,8 @@ answer it: the edits stay until you choose.
 A dot on a tab or a sidebar row means something there is not saved yet: an edit,
 edits held back, text still typed in a box, or a secret that has not reached the
 keychain or `.env`. On a collection's row it stands for the collection's settings.
+A new value typed over a saved secret in an environment shows no dot; the app stores it
+when you press Enter or leave its box.
 A paler dot on a closed folder or collection means that something inside it is not
 saved yet or has changed in git.
 
@@ -4089,7 +4101,8 @@ submenu; View notes in the update notice shows the
 same lists, and installing stays a separate step. Later hides the notice; the
 status bar then shows Update to and the version, and a click there brings the
 notice back until you close the app. Otherwise the status bar shows your
-version, which opens About Apinata. The app also checks by itself when it
+version, which opens About Apinata. A narrow window hides both; Check for updates and
+About Apinata stay in the command palette. The app also checks by itself when it
 starts, at most once a day; turn that off with Check automatically under
 Updates in Preferences. The updater replaces a standalone CLI binary, an
 AppImage, a macOS `.app` or the Windows installer's install. It leaves a `.deb`
@@ -4133,7 +4146,7 @@ Windows signing notes are in the [README](README.md#signing-and-checksums) and
 
 Each release also publishes the command-line runner as a container image for
 Linux x86_64 and arm64, `ghcr.io/phongguy/apinata`. It is tagged with the
-version (`0.7.0`), the minor line (`0.7`) and `latest`; a prerelease gets only
+version (`0.7.1`), the minor line (`0.7`) and `latest`; a prerelease gets only
 its own version tag. Mount a collection at `/work`, the image's working
 directory:
 
