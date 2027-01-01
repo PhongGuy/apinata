@@ -172,6 +172,157 @@ fn a_switch_away_from_a_submodule_and_back_works() {
     );
 }
 
+/// My repository is further down in a submodule that was never filled, and a teammate puts a file
+/// there in its place. Git lists nothing below a submodule, and its status is clean.
+fn mine_below_a_submodule(sb: &Sandbox) -> PathBuf {
+    let col = base_with(sb, &[]);
+    let at = rev(sb, &col, "HEAD");
+    on_main(sb, |seed| add_submodule(sb, seed, "sub", &at));
+    sb.git(&col, &["pull", "-q", "--ff-only"]);
+    repository(sb, &col, "sub/deep/own");
+    on_main(sb, |seed| {
+        let entry = format!(
+            "100644,{},sub/deep/own/new.yml",
+            rev(sb, seed, "HEAD:a.txt")
+        );
+        sb.git(seed, &["update-index", "--force-remove", "sub"]);
+        sb.git(seed, &["update-index", "--add", "--cacheinfo", &entry]);
+    });
+    assert!(clean(sb, &col));
+    col
+}
+
+#[test]
+fn a_repository_below_a_submodule_that_goes_away_stops_the_pull() {
+    for go in EVERY_PULL {
+        let sb = Sandbox::new();
+        let col = mine_below_a_submodule(&sb);
+        refused(go, &sb, &col, "sub/deep/own", false);
+        empty(&sb, &col.join("sub/deep/own"));
+        go(&sb, &col).unwrap();
+        assert_eq!(text(&col, "sub/deep/own/new.yml"), "a\n");
+        assert!(clean(&sb, &col) && !commits(&sb, &col));
+    }
+}
+
+#[test]
+fn a_repository_below_a_submodule_that_goes_away_stops_the_switch() {
+    for route in ROUTES {
+        let sb = Sandbox::new();
+        let col = mine_below_a_submodule(&sb);
+        let go = to_topic(&sb, &col, route);
+        refused_switch(&go, &sb, &col, "sub/deep/own", false);
+        empty(&sb, &col.join("sub/deep/own"));
+        go().unwrap();
+        assert_eq!(text(&col, "sub/deep/own/new.yml"), "a\n");
+        assert!(clean(&sb, &col));
+    }
+}
+
+/// `go` names the repository `folder` and changes nothing.
+fn refused_switch(
+    go: &impl Fn() -> Result<Switched, SwitchError>,
+    sb: &Sandbox,
+    col: &Path,
+    folder: &str,
+    at_it: bool,
+) {
+    let before = (rev(sb, col, "HEAD"), snapshot(col));
+    let got = go();
+    assert!(
+        matches!(&got, Err(SwitchError::RepositoryInTheWay { path, submodule })
+            if path == folder && *submodule == at_it),
+        "{got:?}"
+    );
+    assert_eq!((rev(sb, col, "HEAD"), snapshot(col)), before);
+    assert!(!marked(sb, col), "no move was recorded");
+}
+
+/// My repository at `ig`, which git ignores, and a teammate's submodule for the same place.
+fn ignored_for_a_submodule(sb: &Sandbox, at_mine: bool) -> PathBuf {
+    let col = base_with(sb, &[]);
+    write(&col, ".git/info/exclude", "ig/\n");
+    let mine = repository(sb, &col, "ig");
+    let at = rev(sb, if at_mine { &mine } else { &col }, "HEAD");
+    on_main(sb, |seed| add_submodule(sb, seed, "ig", &at));
+    col
+}
+
+/// The tracked folder `api`, where I made a repository, and a teammate's submodule in its place.
+fn tracked_for_a_submodule(sb: &Sandbox) -> PathBuf {
+    let col = base_with(sb, &[("api/r.yml", Some("r\n"))]);
+    repository(sb, &col, "api");
+    fs::remove_file(col.join("api/n.yml")).unwrap();
+    sb.commit_all(&col.join("api"), "mine");
+    assert!(clean(sb, &col));
+    let at = rev(sb, &col, "HEAD");
+    on_main(sb, |seed| {
+        sb.git(seed, &["update-index", "--force-remove", "api/r.yml"]);
+        add_submodule(sb, seed, "api", &at);
+    });
+    col
+}
+
+#[test]
+fn a_submodule_at_an_ignored_repository_stops_the_pull() {
+    for go in EVERY_PULL {
+        let sb = Sandbox::new();
+        let col = ignored_for_a_submodule(&sb, false);
+        refused(go, &sb, &col, "ig", true);
+        empty(&sb, &col.join("ig"));
+        go(&sb, &col).unwrap();
+        assert!(clean(&sb, &col) && !commits(&sb, &col));
+
+        let sb = Sandbox::new();
+        let col = ignored_for_a_submodule(&sb, true);
+        go(&sb, &col).unwrap();
+        assert_eq!(text(&col, "ig/n.yml"), "n\n");
+        assert!(clean(&sb, &col) && !commits(&sb, &col));
+    }
+}
+
+#[test]
+fn a_submodule_at_a_tracked_folder_with_its_own_git_stops_the_pull() {
+    for go in EVERY_PULL {
+        let sb = Sandbox::new();
+        let col = tracked_for_a_submodule(&sb);
+        refused(go, &sb, &col, "api", true);
+        empty(&sb, &col.join("api"));
+        // The team's file left with mine, so the next message asks for a commit.
+        let got = go(&sb, &col);
+        assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
+        assert!(commits(&sb, &col));
+        pulled(&sb, &col).unwrap();
+        let index = sb.git(&col, &["ls-files", "-s", "api"]);
+        assert!(index.starts_with("160000 "), "{index}");
+        assert!(clean(&sb, &col) && !commits(&sb, &col));
+    }
+}
+
+#[test]
+fn a_submodule_at_an_ignored_repository_or_a_tracked_folder_stops_the_switch() {
+    for route in ROUTES {
+        let sb = Sandbox::new();
+        let col = ignored_for_a_submodule(&sb, false);
+        let go = to_topic(&sb, &col, route);
+        refused_switch(&go, &sb, &col, "ig", true);
+        empty(&sb, &col.join("ig"));
+        go().unwrap();
+        assert!(clean(&sb, &col));
+
+        let sb = Sandbox::new();
+        let col = tracked_for_a_submodule(&sb);
+        let go = to_topic(&sb, &col, route);
+        refused_switch(&go, &sb, &col, "api", true);
+        empty(&sb, &col.join("api"));
+        let got = go();
+        assert!(matches!(got, Err(SwitchError::Dirty)), "{got:?}");
+        assert!(commits(&sb, &col));
+        go().unwrap();
+        assert!(clean(&sb, &col));
+    }
+}
+
 /// To empty it would take the files out of the repository it leads to, and the link would stay.
 #[cfg(unix)]
 #[test]

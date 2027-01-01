@@ -704,7 +704,8 @@ fn in_its_way(error: &SyncError) -> (&[String], &[String]) {
     (paths, repositories)
 }
 
-/// Each folder is named, since the command would mix what is left out, and a file in one goes with it.
+/// Each folder is named, since the command would mix what is left out, and what is further down in one goes
+/// with it.
 #[test]
 fn a_named_command_asks_to_empty_the_submodules_the_team_replaced_by_folders() {
     let sb = Sandbox::new();
@@ -734,12 +735,14 @@ fn a_named_command_asks_to_empty_the_submodules_the_team_replaced_by_folders() {
     let config = ["config", "core.excludesFile", rules.to_str().unwrap()];
     sb.git(&col.join("sub"), &config);
     write(&col, "sub/w.log", "mine\n");
+    repository(&sb, &col, "sub/own.log");
 
     sb.git(&seed, &["reset", "-q", "--hard", "HEAD~1"]);
     sb.git(&seed, &["push", "-q", "--force", "origin", "main"]);
     sb.git(&seed, &["rm", "-q", "two"]);
     let theirs = [
         (".env", Some("TOKEN=team\n")),
+        ("sub/own.log", Some("theirs\n")),
         ("sub/w.log", Some("theirs\n")),
         ("two/new.yml", Some("theirs\n")),
     ];

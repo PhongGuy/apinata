@@ -115,11 +115,14 @@ pub(super) fn lost_to_a_command(
             paths.insert(name);
         }
     }
-    // A file in a repository leaves with everything else in it.
-    paths.retain(|path| {
+    // What is further down in a repository leaves with everything else in it.
+    let all = repositories.clone();
+    let outside = |path: &String| {
         let mut above = twins::above(Path::new(path));
-        !above.any(|folder| repositories.contains(&shown(folder)))
-    });
+        !above.any(|folder| all.contains(&shown(folder)))
+    };
+    paths.retain(outside);
+    repositories.retain(outside);
     paths.extend(repositories.iter().cloned());
     Ok(Lost {
         paths: paths.into_iter().collect(),
@@ -199,70 +202,84 @@ fn stopped_by(
     Ok((!own.is_empty()).then_some(Stop::Files(own)))
 }
 
-/// A git repository of its own that a move would write into, and whether by a submodule at it.
+/// A git repository of its own in the way of a move: files would go below it, or a submodule to it.
 struct Mixed {
     path: String,
     submodule: bool,
 }
 
-/// The git repositories of their own that the files of the move would be mixed with. Git makes its list
-/// only when a `.git` lies on the way of something new.
+/// The git repositories of their own that the move would put files below or a submodule at. Files
+/// may go into one that git ignores and into a tracked folder with a `.git`, so git is asked for its
+/// list, but only when a `.git` lies above something new.
 fn mixed_with(top: &Path, moved: &Moved, opts: &GitOptions) -> Result<Vec<Mixed>, SyncError> {
     let mixed = |own: &Path, submodule| Mixed {
         path: shown(own),
         submodule,
     };
-    let mut found = Vec::new();
+    let (mut found, mut below) = (Vec::new(), Vec::new());
     // Each folder once, so a large pull pays by the folder and not by the file.
     let folders: BTreeSet<&Path> = moved
         .new
         .iter()
         .flat_map(|n| twins::above(&n.rel))
         .collect();
-    let (mut below, mut at) = (Vec::new(), Vec::new());
     for folder in folders {
         if is_repository(top, folder)? {
-            below.push(folder);
+            match in_submodule(top, folder, &moved.submodules)? {
+                Some(own) => found.push(mixed(own, false)),
+                None => below.push(folder),
+            }
+        }
+    }
+    if !below.is_empty() {
+        let args = ["ls-files", "--others", "--exclude-standard", "-z"];
+        let listed = printed(&args, top, opts).map_err(from_git)?;
+        let listed = nested::repositories(&listed);
+        let names = listed.iter().filter_map(|name| name.strip_suffix(b"/"));
+        let own: Vec<PathBuf> = names
+            .filter_map(|name| settle::rel_path(name).ok())
+            .collect();
+        for folder in below {
+            if let Some(own) = same_place(top, folder, &own)? {
+                found.push(mixed(own, false));
+            }
         }
     }
     for new in &moved.new {
-        if let Some(commit) = &new.arrives
-            && is_repository(top, &new.rel)?
-        {
-            at.push((new.rel.as_path(), commit));
-        }
-    }
-    for folder in &below {
-        if let Some(gone) = same_place(top, folder, &moved.submodules)? {
-            found.push(mixed(gone, false));
-        }
-    }
-    if below.is_empty() && at.is_empty() {
-        return Ok(found);
-    }
-    let args = ["ls-files", "--others", "--exclude-standard", "-z"];
-    let listed = printed(&args, top, opts).map_err(from_git)?;
-    let listed = nested::repositories(&listed);
-    let names = listed.iter().filter_map(|name| name.strip_suffix(b"/"));
-    let own: Vec<PathBuf> = names
-        .filter_map(|name| settle::rel_path(name).ok())
-        .collect();
-    for folder in below {
-        if let Some(own) = same_place(top, folder, &own)? {
-            found.push(mixed(own, false));
-        }
-    }
-    for (rel, commit) in at {
-        let Some(own) = same_place(top, rel, &own)? else {
+        let Some(commit) = &new.arrives else {
             continue;
         };
-        // The copy that a switch away from this submodule left here is where it belongs.
-        let head = settle::full_id(&top.join(own), "HEAD", opts).map_err(from_git)?;
+        // One that the team only spells otherwise was the submodule's copy before, too.
+        if !is_repository(top, &new.rel)? || same_place(top, &new.rel, &moved.submodules)?.is_some()
+        {
+            continue;
+        }
+        // At another commit the next commit would send that one as the team's. The copy that a switch
+        // away from this submodule left here is where it belongs.
+        let head = settle::full_id(&top.join(&new.rel), "HEAD", opts).map_err(from_git)?;
         if head.as_ref() != Some(commit) {
-            found.push(mixed(own, true));
+            found.push(mixed(&new.rel, true));
         }
     }
     Ok(found)
+}
+
+/// The name of `folder` when it is one of `submodules` or further down in one, where git lists
+/// nothing.
+fn in_submodule<'a>(
+    top: &Path,
+    folder: &'a Path,
+    submodules: &'a [PathBuf],
+) -> Result<Option<&'a Path>, SyncError> {
+    if let Some(own) = same_place(top, folder, submodules)? {
+        return Ok(Some(own));
+    }
+    for above in twins::above(folder) {
+        if same_place(top, above, submodules)?.is_some() {
+            return Ok(Some(folder));
+        }
+    }
+    Ok(None)
 }
 
 /// Whether a `.git` lies in the folder `rel`. A link to one is a file, which is moved as it is.
