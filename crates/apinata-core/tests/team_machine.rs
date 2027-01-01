@@ -626,6 +626,21 @@ fn a_file_in_the_way_is_looked_for_again() {
 }
 
 #[test]
+fn a_repository_in_the_way_waits_like_a_file() {
+    for role in [Role::Write, Role::Read] {
+        let message = "sub is in the way".to_owned();
+        let failure = SyncFailure::RepositoryInTheWay {
+            message: message.clone(),
+        };
+        let (mut m, last) = run(role, vec![E::RemoteMoved, E::PullFailed(failure)]);
+        assert_eq!(last, []);
+        assert_eq!(m.state(), &S::Blocked(Block::InTheWay { message }));
+        assert_eq!(m.handle(E::Changed), [A::StartDebounce]);
+        assert_eq!(m.handle(E::DebounceElapsed), [A::Pull]);
+    }
+}
+
+#[test]
 fn nothing_else_wakes_a_sync_with_a_file_in_the_way() {
     for role in [Role::Write, Role::Read] {
         for event in [

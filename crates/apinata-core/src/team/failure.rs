@@ -34,6 +34,11 @@ pub enum SyncFailure {
         /// Relative to the repository's top folder.
         paths: Vec<String>,
     },
+    /// The pull would write into a git repository of its own; nothing was changed.
+    RepositoryInTheWay {
+        /// What is in the way and what to do.
+        message: String,
+    },
     /// Anything else, with git's text.
     Other {
         /// Git's text.
@@ -113,6 +118,10 @@ pub fn classify(err: &SyncError) -> SyncFailure {
     if let SyncError::InTheWay { paths } = err {
         let paths = paths.clone();
         return SyncFailure::InTheWay { paths };
+    }
+    if let SyncError::RepositoryInTheWay { .. } = err {
+        let message = err.to_string();
+        return SyncFailure::RepositoryInTheWay { message };
     }
     // A pull takes one replaced history over by itself. Anything else needs the person.
     if let SyncError::Rewritten { bases, other, .. } = err

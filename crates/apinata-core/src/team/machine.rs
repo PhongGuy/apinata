@@ -76,8 +76,9 @@ pub enum Block {
         /// What is waiting and what to do.
         message: String,
     },
-    /// The team's changes would replace files of the person's that git does not track. Ends by
-    /// itself: a change on disk, a new remote tip, another role and Retry all pull again.
+    /// The team's changes would replace files of the person's that git does not track, or write into
+    /// a git repository of its own. Ends by itself: a change on disk, a new remote tip, another role
+    /// and Retry all pull again.
     InTheWay {
         /// What is in the way and what to do.
         message: String,
@@ -530,6 +531,9 @@ impl TeamMachine {
             }
             SyncFailure::InTheWay { paths } => {
                 let message = in_the_way(self.role, &paths);
+                self.stop(TeamState::Blocked(Block::InTheWay { message }))
+            }
+            SyncFailure::RepositoryInTheWay { message } => {
                 self.stop(TeamState::Blocked(Block::InTheWay { message }))
             }
             SyncFailure::Other { message } => {

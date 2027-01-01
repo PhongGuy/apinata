@@ -10,41 +10,58 @@ use std::path::{Path, PathBuf};
 
 use super::branch::{self, Untracked};
 use super::dotenv::printed;
+use super::nested;
 use super::settle::{self, shown};
 use super::sync::{failed, from_git, from_switch};
 use super::twins::{self, Entry};
 use super::{GitOptions, SwitchError, SyncError, run};
 
 /// `InTheWay` when moving the files from `local` to `target` would replace a file of the person's
-/// that git does not track here; `Dirty` when git also shows changes. Changes nothing.
+/// that git does not track here, `RepositoryInTheWay` when it would write into a git repository of
+/// its own; `Dirty` when git also shows changes. Changes nothing.
 pub(super) fn refuse_own(
     root: &Path,
     local: &str,
     target: &str,
     opts: &GitOptions,
 ) -> Result<(), SyncError> {
-    let own = replaced(root, local, target, By::Pull, opts)?;
-    if own.is_empty() {
+    let Some(stop) = stopped_by(root, local, target, By::Pull, opts)? else {
         return Ok(());
-    }
+    };
     // A change that git shows too is the caller's to commit first.
     branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
-    let paths: BTreeSet<String> = own.into_iter().map(|own| own.name).collect();
-    Err(SyncError::InTheWay {
-        paths: paths.into_iter().collect(),
+    Err(match stop {
+        Stop::Repository(Mixed { path, submodule }) => {
+            SyncError::RepositoryInTheWay { path, submodule }
+        }
+        Stop::Files(own) => {
+            let paths: BTreeSet<String> = own.into_iter().map(|own| own.name).collect();
+            SyncError::InTheWay {
+                paths: paths.into_iter().collect(),
+            }
+        }
     })
+}
+
+/// What a command in a terminal would replace, delete or write into, in the order of the names.
+pub(super) struct Lost {
+    /// Files and repositories.
+    pub(super) paths: Vec<String>,
+    /// The folders among them that are git repositories of their own.
+    pub(super) repositories: Vec<String>,
 }
 
 /// The files that a command in a terminal would replace or delete although git does not track them
 /// here: a reset from `local` to `target` or, with `from`, a rebase of the commits after it onto
-/// `target`. That one also writes and deletes what these commits held only for a while.
+/// `target`. That one also writes and deletes what these commits held only for a while. Each
+/// git repository of its own that the command would replace or write into is named by its folder.
 pub(super) fn lost_to_a_command(
     root: &Path,
     local: &str,
     target: &str,
     from: Option<&str>,
     opts: &GitOptions,
-) -> Result<Vec<String>, SyncError> {
+) -> Result<Lost, SyncError> {
     let top = settle::top_folder(root, opts).map_err(from_git)?;
     let mut moved = moved(&top, local, target, opts)?;
     if let Some(from) = from {
@@ -83,16 +100,36 @@ pub(super) fn lost_to_a_command(
             .extend(replayed.into_iter().map(|(rel, submodule)| New {
                 rel,
                 submodule,
+                arrives: None,
                 file: None,
             }));
     }
     let own = in_the_way(&top, &moved, By::Pull, opts)?;
-    let paths: BTreeSet<String> = own.into_iter().map(|own| own.name).collect();
-    Ok(paths.into_iter().collect())
+    let mixed = mixed_with(&top, &moved, opts)?;
+    let mut repositories: BTreeSet<String> = mixed.into_iter().map(|mixed| mixed.path).collect();
+    let mut paths = BTreeSet::new();
+    for Own { name, .. } in own {
+        if is_repository(&top, Path::new(&name))? {
+            repositories.insert(name);
+        } else {
+            paths.insert(name);
+        }
+    }
+    // A file in a repository leaves with everything else in it.
+    paths.retain(|path| {
+        let mut above = twins::above(Path::new(path));
+        !above.any(|folder| repositories.contains(&shown(folder)))
+    });
+    paths.extend(repositories.iter().cloned());
+    Ok(Lost {
+        paths: paths.into_iter().collect(),
+        repositories: repositories.into_iter().collect(),
+    })
 }
 
 /// `WouldOverwrite` when a switch from HEAD to `target` would replace a file that git does not
-/// track here, which git itself does without a word in and around submodules. Changes nothing.
+/// track here, which git itself does without a word in and around submodules, and
+/// `RepositoryInTheWay` when it would write into a git repository of its own. Changes nothing.
 pub(super) fn refuse_switch(
     root: &Path,
     target: &str,
@@ -102,7 +139,7 @@ pub(super) fn refuse_switch(
     let Some(head) = settle::full_id(root, "HEAD", opts).map_err(branch::from_git)? else {
         return Ok(());
     };
-    let own = replaced(root, &head, target, By::Switch, opts).map_err(|e| match e {
+    let stop = stopped_by(root, &head, target, By::Switch, opts).map_err(|e| match e {
         SyncError::Io(e) => SwitchError::Io(e),
         SyncError::Busy { lock } => SwitchError::Busy { lock },
         SyncError::Failed { stderr } => SwitchError::Failed { stderr },
@@ -110,9 +147,12 @@ pub(super) fn refuse_switch(
             stderr: other.to_string(),
         },
     })?;
-    match own.is_empty() {
-        true => Ok(()),
-        false => Err(SwitchError::WouldOverwrite {
+    match stop {
+        None => Ok(()),
+        Some(Stop::Repository(Mixed { path, submodule })) => {
+            Err(SwitchError::RepositoryInTheWay { path, submodule })
+        }
+        Some(Stop::Files(own)) => Err(SwitchError::WouldOverwrite {
             paths: own.into_iter().map(|own| own.name).collect(),
         }),
     }
@@ -134,20 +174,126 @@ struct Own {
     name: String,
 }
 
-/// The files that git does not track here and that moving from `local` to `target` would replace;
-/// for a folder in the way the first one in it.
-fn replaced(
+/// Why a move does not start.
+enum Stop {
+    Repository(Mixed),
+    /// At least one file.
+    Files(BTreeSet<Own>),
+}
+
+/// What moving from `local` to `target` would mix or replace. The repository is told first, since
+/// emptying it also moves the files in it out of the way.
+fn stopped_by(
     root: &Path,
     local: &str,
     target: &str,
     by: By,
     opts: &GitOptions,
-) -> Result<BTreeSet<Own>, SyncError> {
+) -> Result<Option<Stop>, SyncError> {
     let top = settle::top_folder(root, opts).map_err(from_git)?;
-    in_the_way(&top, &moved(&top, local, target, opts)?, by, opts)
+    let moved = moved(&top, local, target, opts)?;
+    if let Some(mixed) = mixed_with(&top, &moved, opts)?.into_iter().next() {
+        return Ok(Some(Stop::Repository(mixed)));
+    }
+    let own = in_the_way(&top, &moved, by, opts)?;
+    Ok((!own.is_empty()).then_some(Stop::Files(own)))
 }
 
-/// [`replaced`] for a known move.
+/// A git repository of its own that a move would write into, and whether by a submodule at it.
+struct Mixed {
+    path: String,
+    submodule: bool,
+}
+
+/// The git repositories of their own that the files of the move would be mixed with. Git makes its list
+/// only when a `.git` lies on the way of something new.
+fn mixed_with(top: &Path, moved: &Moved, opts: &GitOptions) -> Result<Vec<Mixed>, SyncError> {
+    let mixed = |own: &Path, submodule| Mixed {
+        path: shown(own),
+        submodule,
+    };
+    let mut found = Vec::new();
+    // Each folder once, so a large pull pays by the folder and not by the file.
+    let folders: BTreeSet<&Path> = moved
+        .new
+        .iter()
+        .flat_map(|n| twins::above(&n.rel))
+        .collect();
+    let (mut below, mut at) = (Vec::new(), Vec::new());
+    for folder in folders {
+        if is_repository(top, folder)? {
+            below.push(folder);
+        }
+    }
+    for new in &moved.new {
+        if let Some(commit) = &new.arrives
+            && is_repository(top, &new.rel)?
+        {
+            at.push((new.rel.as_path(), commit));
+        }
+    }
+    for folder in &below {
+        if let Some(gone) = same_place(top, folder, &moved.submodules)? {
+            found.push(mixed(gone, false));
+        }
+    }
+    if below.is_empty() && at.is_empty() {
+        return Ok(found);
+    }
+    let args = ["ls-files", "--others", "--exclude-standard", "-z"];
+    let listed = printed(&args, top, opts).map_err(from_git)?;
+    let listed = nested::repositories(&listed);
+    let names = listed.iter().filter_map(|name| name.strip_suffix(b"/"));
+    let own: Vec<PathBuf> = names
+        .filter_map(|name| settle::rel_path(name).ok())
+        .collect();
+    for folder in below {
+        if let Some(own) = same_place(top, folder, &own)? {
+            found.push(mixed(own, false));
+        }
+    }
+    for (rel, commit) in at {
+        let Some(own) = same_place(top, rel, &own)? else {
+            continue;
+        };
+        // The copy that a switch away from this submodule left here is where it belongs.
+        let head = settle::full_id(&top.join(own), "HEAD", opts).map_err(from_git)?;
+        if head.as_ref() != Some(commit) {
+            found.push(mixed(own, true));
+        }
+    }
+    Ok(found)
+}
+
+/// Whether a `.git` lies in the folder `rel`. A link to one is a file, which is moved as it is.
+fn is_repository(top: &Path, rel: &Path) -> Result<bool, SyncError> {
+    let link = || top.join(rel).symlink_metadata().map(|at| at.is_symlink());
+    Ok(entry(top, &rel.join(".git"))?.is_some() && !link().map_err(|e| no_look(rel, &e))?)
+}
+
+/// The one of `names` that is the entry of the disk at `rel`, be it under another name on a disk
+/// that takes both for one.
+fn same_place<'a>(
+    top: &Path,
+    rel: &Path,
+    names: &'a [PathBuf],
+) -> Result<Option<&'a Path>, SyncError> {
+    if let Some(name) = names.iter().find(|name| *name == rel) {
+        return Ok(Some(name));
+    }
+    let key = |rel: &Path| twins::key(shown(rel).as_bytes());
+    let wanted = key(rel);
+    for name in names.iter().filter(|name| key(name) == wanted) {
+        let there = entry(top, name)?;
+        if there.is_some() && there == entry(top, rel)? {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
+/// The files that git does not track here and that the move would replace; for a folder in the way
+/// the first one in it.
 fn in_the_way(
     top: &Path,
     moved: &Moved,
@@ -245,6 +391,8 @@ struct New {
     rel: PathBuf,
     /// What is written: a submodule leaves a folder in its place alone.
     submodule: bool,
+    /// The commit of a submodule that only the target has at this path.
+    arrives: Option<String>,
     /// Set when a regular file is written, but not where git has a submodule: whatever file is
     /// there is the person's.
     file: Option<Blob>,
@@ -254,6 +402,8 @@ struct Moved {
     new: Vec<New>,
     /// The paths that only the first of the two commits has.
     deleted: Vec<PathBuf>,
+    /// Those of them that are submodules.
+    submodules: Vec<PathBuf>,
 }
 
 fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Moved, SyncError> {
@@ -271,27 +421,40 @@ fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Mov
         "--",
     ];
     let raw = printed(&args, top, opts).map_err(from_git)?;
-    let (mut new, mut deleted) = (Vec::new(), Vec::new());
+    let (mut new, mut deleted, mut submodules) = (Vec::new(), Vec::new(), Vec::new());
     for change in changes(&raw)? {
         let Change { mode, path, .. } = change;
         let over_submodule = change.old_mode == SUBMODULE;
         let is_file = matches!(mode, b"100644" | b"100755") && !over_submodule;
+        let id = || String::from_utf8_lossy(change.id).into_owned();
         match change.letter {
             b"T" | b"M" if !over_submodule => {}
             b"A" | b"T" | b"M" => new.push(New {
                 rel: rel_path(path)?,
                 submodule: mode == SUBMODULE,
+                arrives: (mode == SUBMODULE && change.letter == b"A").then(id),
                 file: is_file.then(|| Blob {
                     name: path.to_vec(),
-                    id: String::from_utf8_lossy(change.id).into_owned(),
+                    id: id(),
                 }),
             }),
             // A name this system cannot have is at no path here.
-            b"D" => deleted.extend(settle::rel_path(path)),
+            b"D" => {
+                if let Ok(rel) = settle::rel_path(path) {
+                    if over_submodule {
+                        submodules.push(rel.clone());
+                    }
+                    deleted.push(rel);
+                }
+            }
             _ => {}
         }
     }
-    Ok(Moved { new, deleted })
+    Ok(Moved {
+        new,
+        deleted,
+        submodules,
+    })
 }
 
 /// One file in git's raw list of changes.

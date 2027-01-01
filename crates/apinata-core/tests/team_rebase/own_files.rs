@@ -14,7 +14,7 @@ use apinata_core::{
 const SECRET: &str = "TOKEN=mine-only\n";
 const TEAMS: &str = "TOKEN=team\n";
 
-type Go = fn(&Sandbox, &Path) -> Result<RebasePulled, SyncError>;
+pub(super) type Go = fn(&Sandbox, &Path) -> Result<RebasePulled, SyncError>;
 
 /// A clone holding `files` that ignores `.env`, the folder `ig` and every `.own` name, by rules
 /// that only this clone has.
@@ -248,7 +248,7 @@ fn a_repository_of_mine_is_refused_by_its_folder() {
 }
 
 /// Puts a submodule at `rel`, at the commit `at`, into the seed's index.
-fn add_submodule(sb: &Sandbox, seed: &Path, rel: &str, at: &str) {
+pub(super) fn add_submodule(sb: &Sandbox, seed: &Path, rel: &str, at: &str) {
     let entry = format!("160000,{at},{rel}");
     sb.git(seed, &["update-index", "--add", "--cacheinfo", &entry]);
 }
@@ -539,7 +539,7 @@ fn system_files_do_not_stop_a_pull() {
     }
 }
 
-fn by_hand(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
+pub(super) fn by_hand(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
     let done = plain_pull(col, &CancelFlag::new(), &sb.options())?;
     Ok(RebasePulled::FastForwarded { to: done.to })
 }
@@ -1079,16 +1079,20 @@ fn a_failed_look_into_a_submodule_refuses_the_switch() {
 /// How a switch reaches `topic`: a branch here, one only on the remote, or one here that the
 /// remote's branch would be set to.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Route {
+pub(super) enum Route {
     Local,
     Remote,
     Upstream,
 }
 
-const ROUTES: [Route; 3] = [Route::Local, Route::Remote, Route::Upstream];
+pub(super) const ROUTES: [Route; 3] = [Route::Local, Route::Remote, Route::Upstream];
 
 /// A switch to the teammate's last commit, as the branch `topic`.
-fn to_topic(sb: &Sandbox, col: &Path, route: Route) -> impl Fn() -> Result<Switched, SwitchError> {
+pub(super) fn to_topic(
+    sb: &Sandbox,
+    col: &Path,
+    route: Route,
+) -> impl Fn() -> Result<Switched, SwitchError> {
     let row = topic_row(sb, col, route == Route::Remote, false);
     let remote = remote_branches(col, &sb.options()).unwrap();
     let remote = remote.into_iter().find(|branch| branch.name == "topic");
@@ -1130,9 +1134,6 @@ fn a_switch_keeps_my_files_around_a_submodule() {
         ("d/sub", "d", "d/sub/new", true),
         ("d/sub", "d", "d/sub/s.txt", true),
         ("d/sub", "d", "d/sub", true),
-        ("sub", "sub/x", "sub/x/f.log", false),
-        ("sub", "sub/x", "sub/x/new", true),
-        ("sub", "sub/x", "sub/x/t.txt", true),
     ];
     let mut lost = Vec::new();
     for (at, file, mine, hidden) in rows {
@@ -1211,8 +1212,9 @@ fn a_switch_names_every_file_in_its_way_at_once() {
 #[test]
 fn a_switch_that_loses_nothing_goes_through() {
     for route in ROUTES {
-        // Clean submodules, with a file in the place of a folder above and of a folder inside.
-        for (at, file) in [("d/sub", "d"), ("sub", "sub/x")] {
+        // A clean submodule, with a file in the place of a folder above.
+        {
+            let (at, file) = ("d/sub", "d");
             let sb = Sandbox::new();
             let col = sub_replaced(&sb, at, file);
             to_topic(&sb, &col, route)().unwrap();

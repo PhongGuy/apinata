@@ -58,7 +58,7 @@ pub fn refused<T: std::fmt::Debug>(got: Result<T, SyncError>) -> (WayOut, Vec<St
     match got {
         Err(SyncError::Rewritten {
             branch, bases, way, ..
-        }) if branch == "main" => (*way, bases),
+        }) if branch == "main" => (*way, bases.into_vec()),
         other => panic!("expected Rewritten, got {other:?}"),
     }
 }

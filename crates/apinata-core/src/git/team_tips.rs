@@ -1204,16 +1204,17 @@ pub(super) fn refusal(
             WayOut::Rebase { onto, from, .. } => (onto, Some(from.as_str())),
             WayOut::Reset { to } => (to, None),
         };
-        let paths = lost_to_a_command(root, local, target, from, opts)?;
-        Ok((way, paths))
+        let lost = lost_to_a_command(root, local, target, from, opts)?;
+        Ok((way, lost))
     });
     match refused {
-        Ok((way, paths)) => SyncError::Rewritten {
+        Ok((way, lost)) => SyncError::Rewritten {
             branch: found.team.name.clone(),
-            local: branch.to_owned(),
+            local: branch.into(),
             bases: found.bases.iter().map(|(_, base)| base.clone()).collect(),
             way: Box::new(way),
-            paths,
+            paths: lost.paths,
+            repositories: lost.repositories.into(),
             other: found.other,
         },
         Err(e) => e,

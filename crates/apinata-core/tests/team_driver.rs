@@ -16,6 +16,7 @@ use crate::rewritten_history::{
 use crate::secret_renames::{env, env_with_host, names, row};
 use crate::team_auth::TOKEN;
 use crate::team_rebase::half_done::{NEW, plain, text};
+use crate::team_rebase::nested::{empty, remove_submodule, with_submodule};
 use crate::team_rebase::{base_with, teammate};
 
 use std::path::{Path, PathBuf};
@@ -847,6 +848,63 @@ fn a_refusal_does_not_wake_itself() {
     }
 }
 
+/// The team's `new.yml` would go into the repository `folder` of `col`: sync stops, sends nothing
+/// and doesn't try again by itself until the folder is empty.
+fn stops_once_and_goes_on(sb: &Sandbox, col: &Path, folder: &str, role: Role) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let tip = rev(sb, &sb.path().join("origin.git"), "main");
+    let pulls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&pulls);
+    let seen = move |status: &apinata_core::team::TeamStatus| {
+        if status.state == TeamState::Pulling {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    };
+    let sync = TeamSync::start(config(sb, col, role), Box::new(seen));
+    let names_it =
+        format!("but the folder {folder} on this computer is a git repository of its own");
+    let stopped = || {
+        matches!(sync.status().state, TeamState::Blocked(Block::InTheWay { message })
+            if message.contains(&names_it))
+    };
+    wait("the refusal", stopped);
+    let before = pulls.load(Ordering::SeqCst);
+    sync.remote_moved(Some(tip));
+    sync.poll();
+    // Longer than several debounces, so a loop would show.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(pulls.load(Ordering::SeqCst), before, "{role:?}");
+    let head = rev(sb, col, "HEAD");
+    if role == Role::Write {
+        write(col, "mine.txt", "mine\n");
+        sync.changed();
+        wait("my save, kept here", || {
+            rev(sb, col, "HEAD") != head && stopped()
+        });
+        assert!(!origin_has(sb, "mine.txt", "mine"));
+    }
+    empty(sb, &col.join(folder));
+    sync.changed();
+    wait("the pull", || col.join(folder).join("new.yml").is_file());
+    wait("rest", || at_rest(&sync));
+    if role == Role::Write {
+        wait("my save there", || origin_has(sb, "mine.txt", "mine"));
+        let sent = origin(sb, &["ls-tree", "-r", "--name-only", "main", folder]).unwrap();
+        assert_eq!(sent, format!("{folder}/new.yml\n"));
+    }
+}
+
+#[test]
+fn a_repository_in_the_way_stops_sync_once_and_goes_on() {
+    for role in [Role::Write, Role::Read] {
+        let sb = Sandbox::new();
+        let col = with_submodule(&sb);
+        remove_submodule(&sb, &[("sub/new.yml", Some("theirs\n"))]);
+        stops_once_and_goes_on(&sb, &col, "sub", role);
+    }
+}
+
 #[test]
 fn a_replaced_history_is_followed_and_told_and_nothing_dropped_is_sent() {
     for role in [Role::Write, Role::Read] {
@@ -932,7 +990,7 @@ fn own_refs(sb: &Sandbox, col: &Path) -> Vec<String> {
 fn refused_for_a_replaced_history(sync: &TeamSync) -> bool {
     matches!(&sync.status().state, TeamState::Blocked(Block::Failed { message })
         if message.contains("only yours")
-            && message.contains("\nFirst move your own .env to another folder: ")
+            && message.contains("\nFirst move .env to another folder: ")
             && message.contains("git reset --keep "))
 }
 

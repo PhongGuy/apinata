@@ -8,6 +8,7 @@ use crate::rewritten_history::{
     KINDS, SECRET, disagree, hand, kept, merge_zed, mirror, my_reused, publish, purge_zed, refused,
     rewrite, run_named, send, sent, shared, squash, team,
 };
+use crate::team_rebase::nested::{empty, remove_submodule, repository, with_submodule};
 use crate::team_rebase::{edit, teammate};
 
 use std::fs;
@@ -612,12 +613,12 @@ fn asks_to_move(text: &str, files: &str) {
         "" => return assert!(!text.contains("First move"), "{text}"),
         "notes/a.txt, notes/b.txt" => panic!("a folder is named by its first file"),
         _ if files.contains(", ") => format!(
-            "First move your own {files} to another folder: git does not track them, and the \
-             command would replace them."
+            "First move {files} to another folder: git does not track them, and the command would \
+             write there."
         ),
         _ => format!(
-            "First move your own {files} to another folder: git does not track it, and the \
-             command would replace it."
+            "First move {files} to another folder: git does not track it, and the command would \
+             write there."
         ),
     };
     let at = text.lines().position(|l| l == line);
@@ -688,6 +689,130 @@ fn a_folder_of_mine_is_named_by_a_file_in_it() {
     fs::remove_file(col.join(".env")).unwrap();
     let text = hand(&sb, &col).unwrap_err().to_string();
     asks_to_move(&text, "notes/a.txt");
+}
+
+/// The paths and the repositories among them that a refusal names.
+fn in_its_way(error: &SyncError) -> (&[String], &[String]) {
+    let SyncError::Rewritten {
+        paths,
+        repositories,
+        ..
+    } = error
+    else {
+        panic!("expected Rewritten, got {error:?}");
+    };
+    (paths, repositories)
+}
+
+/// Each folder is named, since the command would mix what is left out, and a file in one goes with it.
+#[test]
+fn a_named_command_asks_to_empty_the_submodules_the_team_replaced_by_folders() {
+    let sb = Sandbox::new();
+    let col = with_submodule(&sb);
+    let seed = sb.path().join("seed");
+    let allow = "protocol.file.allow=always";
+    let lib = sb.path().join("lib");
+    let add = [
+        "-c",
+        allow,
+        "submodule",
+        "add",
+        "-q",
+        lib.to_str().unwrap(),
+        "two",
+    ];
+    sb.git(&seed, &add);
+    edit(&sb, &seed, &[]);
+    edit(&sb, &seed, &[("s.yml", Some("token: sk-live-7f3a\n"))]);
+    sb.git(&seed, &["push", "-q", "origin", "main"]);
+    hand(&sb, &col).unwrap();
+    sb.git(&col, &["-c", allow, "submodule", "update", "-q", "--init"]);
+    local_commit(&sb, &col, "mine.txt");
+    ignored(&col, &[(".env", "TOKEN=mine\n")]);
+    write(sb.path(), "rules", "*.log\n");
+    let rules = sb.path().join("rules");
+    let config = ["config", "core.excludesFile", rules.to_str().unwrap()];
+    sb.git(&col.join("sub"), &config);
+    write(&col, "sub/w.log", "mine\n");
+
+    sb.git(&seed, &["reset", "-q", "--hard", "HEAD~1"]);
+    sb.git(&seed, &["push", "-q", "--force", "origin", "main"]);
+    sb.git(&seed, &["rm", "-q", "two"]);
+    let theirs = [
+        (".env", Some("TOKEN=team\n")),
+        ("sub/w.log", Some("theirs\n")),
+        ("two/new.yml", Some("theirs\n")),
+    ];
+    remove_submodule(&sb, &theirs);
+
+    let error = hand(&sb, &col).unwrap_err();
+    let (paths, repositories) = in_its_way(&error);
+    assert_eq!(paths, [".env", "sub", "two"]);
+    assert_eq!(repositories, ["sub", "two"]);
+    let text = error.to_string();
+    let asks = "\nFirst move .env to another folder: git does not track it, and the command would \
+                write there.\nThen move everything in each of these folders to another folder of \
+                its own, hidden files too, and leave the folders themselves empty: sub, two. Each \
+                is a git repository of its own, and the command would write there.\nTo take over";
+    assert!(text.contains(asks), "{text}");
+
+    fs::remove_file(col.join(".env")).unwrap();
+    for folder in ["sub", "two"] {
+        empty(&sb, &col.join(folder));
+        fs::rename(sb.path().join("away"), sb.path().join(folder)).unwrap();
+    }
+    let error = hand(&sb, &col).unwrap_err();
+    asks_to_move(&error.to_string(), "");
+    let (way, _) = refused::<()>(Err(error));
+    run_named(&sb, &col, &way);
+    hand(&sb, &col).unwrap();
+    for file in ["sub/w.log", "two/new.yml"] {
+        assert_eq!(fs::read_to_string(col.join(file)).unwrap(), "theirs\n");
+    }
+    assert_eq!(
+        fs::read_to_string(sb.path().join("sub/w.log")).unwrap(),
+        "mine\n"
+    );
+    assert!(col.join("mine.txt").is_file() && sb.path().join("two/s.yml").is_file());
+}
+
+#[test]
+fn a_named_command_asks_to_empty_a_repository_that_a_file_would_replace() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    rewrite(&sb, "last");
+    teammate(&sb, &[("own", Some("theirs\n"))]);
+    write(&col, ".git/info/exclude", "own\n");
+    repository(&sb, &col, "own");
+    let error = hand(&sb, &col).unwrap_err();
+    let (paths, repositories) = in_its_way(&error);
+    assert_eq!(paths, ["own"]);
+    assert_eq!(repositories, ["own"]);
+    let text = error.to_string();
+    let asks = "\nFirst move everything in own to another folder, hidden files too, and leave own \
+                itself empty: it is a git repository of its own, and the command would write \
+                there.\nTo take over";
+    assert!(text.contains(asks), "{text}");
+    empty(&sb, &col.join("own"));
+    let (way, _) = refused::<()>(Err(hand(&sb, &col).unwrap_err()));
+    run_named(&sb, &col, &way);
+    assert_eq!(fs::read_to_string(col.join("own")).unwrap(), "theirs\n");
+}
+
+#[test]
+fn a_named_command_asks_to_move_a_link_to_a_repository() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    rewrite(&sb, "last");
+    teammate(&sb, &[("own", Some("theirs\n"))]);
+    write(&col, ".git/info/exclude", "own\n");
+    let outside = repository(&sb, sb.path(), "outside");
+    std::os::unix::fs::symlink(&outside, col.join("own")).unwrap();
+    let error = hand(&sb, &col).unwrap_err();
+    asks_to_move(&error.to_string(), "own");
+    let (paths, repositories) = in_its_way(&error);
+    assert_eq!(paths, ["own"]);
+    assert!(repositories.is_empty(), "{repositories:?}");
 }
 
 /// Commits of mine that add `.env` and stop tracking it again; the file stays, with `now` in it.

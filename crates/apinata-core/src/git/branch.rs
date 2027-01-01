@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use super::nested;
 use super::own_files::{named, path_list, refuse_switch};
 use super::rebase::refused;
 use super::redact_url;
@@ -334,8 +335,9 @@ pub fn branches(root: &Path, opts: &GitOptions) -> Result<Vec<Branch>, GitError>
 /// branch nothing tracks goes through [`switch_to_remote`]. Changes to tracked files, a held lock
 /// or a branch gone since the listing refuse the switch before git writes anything, and so does an
 /// untracked file, ignored or not, that the branch would replace: [`SwitchError::WouldOverwrite`].
-/// A switch that stops halfway is undone, by the next call if need be, and a file that could not
-/// be removed or written is told in [`Switched::left`].
+/// A git repository of its own that the branch would write into is
+/// [`SwitchError::RepositoryInTheWay`]. A switch that stops halfway is undone, by the next
+/// call if need be, and a file that could not be removed or written is told in [`Switched::left`].
 pub fn switch_branch(
     root: &Path,
     row: &Branch,
@@ -713,6 +715,15 @@ pub enum SwitchError {
         /// The untracked files in the way, ignored ones included; for a folder that a file would
         /// replace, the first untracked file in it.
         paths: Vec<String>,
+    },
+    /// The move would write into this folder, which is a git repository of its own; nothing was
+    /// changed.
+    #[error("{}", nested::in_the_way_text("the branch", path, *submodule))]
+    RepositoryInTheWay {
+        /// Relative to the repository's top folder.
+        path: String,
+        /// Whether a submodule would come to the folder itself, not files below it.
+        submodule: bool,
     },
     /// Another git process holds the repository's lock file at `lock`.
     #[error("{}", busy_message(lock))]

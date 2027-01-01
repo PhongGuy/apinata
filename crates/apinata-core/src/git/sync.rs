@@ -12,8 +12,8 @@ use super::rebase::{merge_to, name_a_merge, write_step};
 use super::stream::{CancelFlag, StreamError, git_stream_capture};
 use super::team_tips::{self, Excuses, Team, WayOut};
 use super::{
-    FetchError, GitError, GitOptions, busy_message, check_root, left_text, not_removed_text,
-    redact_url, run, settle_move,
+    FetchError, GitError, GitOptions, busy_message, check_root, left_text, nested,
+    not_removed_text, redact_url, run, settle_move,
 };
 
 /// What a pull did to the current branch.
@@ -149,6 +149,15 @@ pub enum SyncError {
         /// Relative to the repository's top folder.
         paths: Vec<String>,
     },
+    /// The move would write into this folder, which is a git repository of its own; nothing was
+    /// changed.
+    #[error("{}", nested::in_the_way_text("your team", path, *submodule))]
+    RepositoryInTheWay {
+        /// Relative to the repository's top folder.
+        path: String,
+        /// Whether a submodule would come to the folder itself, not files below it.
+        submodule: bool,
+    },
     /// The branch and its upstream share no commit; nothing was changed.
     #[error(
         "Your copy and the team's have no commit in common, so they can't be joined. Nothing was \
@@ -161,20 +170,23 @@ pub enum SyncError {
     NoIdentity,
     /// The history of `branch` was replaced, and my branch still holds commits it dropped. Nothing was
     /// moved or sent.
-    #[error("{}", rewritten_text(branch, local, way, *other, paths))]
+    #[error("{}", rewritten_text(branch, local, way, *other, paths, repositories))]
     Rewritten {
         /// The replaced branch. The remote's name is in front only when it is another one than my
         /// branch goes to.
         branch: String,
         /// My branch.
-        local: String,
+        local: Box<str>,
         /// The last commits my branch shares with old histories; more than one when these disagree.
-        bases: Vec<String>,
+        bases: Box<[String]>,
         /// The command that takes the dropped commits out.
         way: Box<WayOut>,
-        /// Files that git does not track and the command would replace or delete; they have to be
-        /// moved first. Relative to the repository's top folder.
+        /// Files that git does not track and the command would replace or delete, and a git
+        /// repository of its own that it would write into; they have to be moved first. Relative to
+        /// the repository's top folder.
         paths: Vec<String>,
+        /// Those of `paths` that are git repositories of their own, which have to be emptied but stay.
+        repositories: Box<[String]>,
         /// Whether the commits come only from other branches than the one my branch is tied to.
         other: bool,
     },
@@ -223,15 +235,51 @@ fn in_the_way_text(paths: &[String]) -> String {
     )
 }
 
+/// What to move before the command may run, one kind to a line. A repository's folder stays: git may
+/// have a submodule there, and would show the folder as deleted.
+fn move_first_text(paths: &[String], repositories: &[String]) -> String {
+    let files: Vec<String> = paths
+        .iter()
+        .filter(|path| !repositories.contains(path))
+        .cloned()
+        .collect();
+    let mut text = "\n".to_owned();
+    if !files.is_empty() {
+        let them = if files.len() == 1 { "it" } else { "them" };
+        text.push_str(&format!(
+            "First move {} to another folder: git does not track {them}, and the command would \
+             write there.\n",
+            path_list(&files)
+        ));
+    }
+    let start = if files.is_empty() { "First" } else { "Then" };
+    match repositories {
+        [] => {}
+        [one] => text.push_str(&format!(
+            "{start} move everything in {one} to another folder, hidden files too, and leave {one} \
+             itself empty: it is a git repository of its own, and the command would write there.\n"
+        )),
+        // In one folder together their `.git` would collide.
+        _ => text.push_str(&format!(
+            "{start} move everything in each of these folders to another folder of its own, hidden \
+             files too, and leave the folders themselves empty: {}. Each is a git repository of its \
+             own, and the command would write there.\n",
+            path_list(repositories)
+        )),
+    }
+    text
+}
+
 /// What happened to `branch`, the command that takes the dropped commits out of `local`, and what to
 /// mind about it, one item to a line so that the command can be copied. With `other` it blames nobody,
-/// since the person may have replaced that history from here. My own files at `paths` come first.
+/// since the person may have replaced that history from here. `paths` come first.
 fn rewritten_text(
     branch: &str,
     local: &str,
     way: &WayOut,
     other: bool,
     paths: &[String],
+    repositories: &[String],
 ) -> String {
     let removed = format!(
         "The history of {branch} was replaced, and {local} still holds commits that were removed \
@@ -260,14 +308,7 @@ fn rewritten_text(
     };
     let first = match paths {
         [] => " ".to_owned(),
-        _ => {
-            let them = if paths.len() == 1 { "it" } else { "them" };
-            format!(
-                "\nFirst move your own {} to another folder: git does not track {them}, and the \
-                 command would replace {them}.\n",
-                path_list(paths)
-            )
-        }
+        _ => move_first_text(paths, repositories),
     };
     let mind = match way {
         WayOut::Rebase { merges: false, .. } => {
@@ -292,8 +333,9 @@ fn rewritten_text(
 /// Fetch the upstream of the branch HEAD is on and fast-forward to it. A detached HEAD, an
 /// unborn branch, a missing upstream or any change refuses before the fetch; a diverged branch
 /// is refused after it, with nothing touched, and so is one that would replace a file git does not
-/// track here, or that holds commits the upstream dropped, which is `Rewritten`. When the remote's
-/// default branch holds those, only a diverged branch is refused, with a merge that keeps their ids.
+/// track here or write into a git repository of its own, which is `RepositoryInTheWay`, or that holds
+/// commits the upstream dropped, which is `Rewritten`. When the remote's default branch holds those,
+/// only a diverged branch is refused, with a merge that keeps their ids.
 /// A file of the team's that a pull before could not remove refuses this one, which is `NotRemoved`;
 /// one that this pull could not remove is told in `left`. Only `cancel` stops the fetch early.
 pub fn pull(root: &Path, cancel: &CancelFlag, opts: &GitOptions) -> Result<Pulled, SyncError> {
@@ -1077,9 +1119,9 @@ pub(super) fn from_switch(e: SwitchError) -> SyncError {
         SwitchError::Busy { lock } => SyncError::Busy { lock },
         SwitchError::NotRemoved { path, why } => SyncError::NotRemoved { path, why },
         SwitchError::Failed { stderr } => SyncError::Failed { stderr },
-        e @ SwitchError::WouldOverwrite { .. } => SyncError::Failed {
-            stderr: e.to_string(),
-        },
+        e @ (SwitchError::WouldOverwrite { .. } | SwitchError::RepositoryInTheWay { .. }) => {
+            failed(e.to_string())
+        }
         SwitchError::Io(e) => SyncError::Io(e),
     }
 }
