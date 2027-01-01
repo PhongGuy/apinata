@@ -12,7 +12,7 @@ use super::branch::{self, Untracked};
 use super::dotenv::printed;
 use super::nested;
 use super::settle::{self, shown};
-use super::submodules::{changed_inside, contains};
+use super::submodules::{commits_inside, contains};
 use super::sync::{failed, from_git, from_switch};
 use super::twins::{self, Entry};
 use super::{GitOptions, SwitchError, SyncError, run};
@@ -146,7 +146,7 @@ pub(super) fn lost_to_a_command(
     paths.retain(outside);
     repositories.retain(outside);
     let mut submodules = replaced_submodules(&top, &moved, opts)?;
-    submodules.retain(|path| outside(path) && !all.contains(path));
+    submodules.retain(outside);
     paths.extend(repositories.iter().cloned());
     Ok(Lost {
         paths: paths.into_iter().collect(),
@@ -220,8 +220,8 @@ enum Stop {
 }
 
 /// What moving from `local` to `target` would mix or replace. The repository is told first, since
-/// emptying it also moves the files in it out of the way. Files come before a submodule, since what
-/// is told about that one may replace an edited file.
+/// emptying it also moves the files in it out of the way, but not while it is a submodule with commits
+/// that this would take out of sight. Files come before a submodule that a file would replace.
 fn stopped_by(
     root: &Path,
     local: &str,
@@ -232,7 +232,11 @@ fn stopped_by(
     let top = settle::top_folder(root, opts).map_err(from_git)?;
     let moved = moved(&top, local, target, opts)?;
     if let Some(mixed) = mixed_with(&top, &moved, opts)?.into_iter().next() {
-        return Ok(Some(Stop::Repository(mixed)));
+        let submodules = replaced_submodules(&top, &moved, opts)?;
+        return Ok(Some(match submodules.contains(&mixed.path) {
+            true => Stop::Submodule(mixed.path),
+            false => Stop::Repository(mixed),
+        }));
     }
     let own = in_the_way(&top, &moved, by, opts)?;
     if !own.is_empty() {
@@ -310,8 +314,9 @@ fn mixed_with(top: &Path, moved: &Moved, opts: &GitOptions) -> Result<Vec<Mixed>
     Ok(found)
 }
 
-/// The submodules that a file would replace although they, or one inside them, may have a commit
-/// that the branch's version lacks.
+/// The submodules that files would replace or go into although they, or one inside them, may have a
+/// commit that the branch's version lacks. One with its git folder inside isn't among them: it keeps
+/// its commits when it is moved, and [`mixed_with`] or [`in_the_way`] names it.
 fn replaced_submodules(
     top: &Path,
     moved: &Moved,
@@ -319,11 +324,17 @@ fn replaced_submodules(
 ) -> Result<Vec<String>, SyncError> {
     let mut found = Vec::new();
     for old in &moved.left {
-        // Without a file in its place the folder stays, and with it what was committed there.
+        let at = top.join(&old.rel);
+        let linked = || {
+            let meta = at.join(".git").symlink_metadata();
+            !meta.is_ok_and(|meta| meta.is_dir())
+        };
+        // Without a file there the folder stays, and with it what was committed in it.
         if is_repository(top, &old.rel)?
-            && is_replaced(top, &old.rel, &moved.new)?
-            && (!contains(top, &old.name, &old.commit, "HEAD", opts)
-                || changed_inside(top, &old.name, opts))
+            && linked()
+            && (is_replaced(top, &old.rel, &moved.new)?
+                || any_below(top, &old.rel, moved.new.iter().map(|new| &new.rel))?)
+            && (!contains(top, &old.name, &old.commit, "HEAD", opts) || commits_inside(at, opts))
         {
             found.push(shown(&old.rel));
         }

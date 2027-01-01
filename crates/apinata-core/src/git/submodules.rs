@@ -1,7 +1,7 @@
 //! Submodules whose folder is at another commit than the index has: the person moved them, or the
 //! branch moved past them.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -345,35 +345,67 @@ pub(super) fn contains(
     run::git(&args, top, options).is_ok_and(|out| out.status.success())
 }
 
-/// Whether the submodule at `path` has one inside it that differs from what its own HEAD has, be it
-/// staged, committed or only edited. True too when git can't tell.
-pub(super) fn changed_inside(top: &Path, path: &[u8], options: &GitOptions) -> bool {
-    let (Some(dir), Ok(rel)) = (git_dir(path), rel_path(path)) else {
-        return true;
-    };
-    let mut tree = OsString::from("--work-tree=");
-    tree.push(rel);
-    let mut args = vec![dir, tree];
-    args.extend(INSIDE.map(OsString::from));
-    let listed = run::git(&args, top, options).ok();
-    let Some(listed) = listed.filter(|out| out.status.success()) else {
-        return true;
-    };
-    // `:<old mode> <new mode> <old id> <new id> <letter>`, then the path.
-    let mut metas = listed.stdout.split(|&b| b == 0).step_by(2);
-    metas.any(|meta| {
-        let mut modes = meta.split(|&b| b == b' ').take(2);
-        modes.any(|mode| mode.ends_with(b"160000"))
-    })
+/// Whether a submodule at any depth inside the one in the folder `at` has another commit, staged or
+/// checked out, than the HEAD around it. Edits don't count, and neither does one that isn't checked
+/// out. True too when git can't tell.
+pub(super) fn commits_inside(at: PathBuf, options: &GitOptions) -> bool {
+    let mut open = vec![at];
+    while let Some(at) = open.pop() {
+        let Ok(inside) = inside(&at, options) else {
+            return true;
+        };
+        for (path, moved) in inside {
+            let Ok(rel) = rel_path(&path) else {
+                return true;
+            };
+            let folder = at.join(rel);
+            if !real_folder(&folder) || matches!(folder.join(".git").try_exists(), Ok(false)) {
+                continue;
+            }
+            if moved {
+                return true;
+            }
+            open.push(folder);
+        }
+    }
+    false
 }
 
-/// Compares the files of a repository with its HEAD, looking into its submodules.
+/// The submodules that HEAD or the index of the repository in the folder `at` has, and whether each
+/// has another commit there or in its folder than in HEAD.
+fn inside(at: &Path, options: &GitOptions) -> Result<BTreeMap<Vec<u8>, bool>, GitError> {
+    // Without these git would take the repository around a folder whose own one is broken.
+    let own = ["--git-dir=.git", "--work-tree=."];
+    let listed = printed(&[&own[..], &["ls-files", "-s", "-z"]].concat(), at, options)?;
+    let mut found = BTreeMap::new();
+    for line in listed.split(|&b| b == 0).filter(|line| !line.is_empty()) {
+        let (meta, path) = staged(line)?;
+        if meta.starts_with(b"160000 ") {
+            found.insert(path.to_vec(), false);
+        }
+    }
+    let listed = printed(&[&own[..], &INSIDE].concat(), at, options)?;
+    let mut rest = listed.as_slice();
+    while !rest.is_empty() {
+        // `:<old mode> <new mode> <old id> <new id> <letter>`, then the path.
+        let meta = field(&mut rest).ok_or_else(unknown)?;
+        let path = field(&mut rest).ok_or_else(unknown)?;
+        let mut modes = meta.split(|&b| b == b' ').take(2);
+        if modes.any(|mode| mode.ends_with(b"160000")) {
+            found.insert(path.to_vec(), true);
+        }
+    }
+    Ok(found)
+}
+
+/// Compares the files of a repository with its HEAD, and only the commits of its submodules, whatever
+/// the settings hide.
 const INSIDE: [&str; 7] = [
     "diff-index",
     "--raw",
     "-z",
     "--no-renames",
-    "--ignore-submodules=none",
+    "--ignore-submodules=dirty",
     "HEAD",
     "--",
 ];

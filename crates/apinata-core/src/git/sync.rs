@@ -160,8 +160,8 @@ pub enum SyncError {
         /// Whether git tracks files in the folder, so that only its `.git` has to leave.
         tracked: bool,
     },
-    /// The move would put a file in the place of this submodule, and its folder, or that of a submodule
-    /// inside it, may have commits that the branch's version lacks; nothing was changed.
+    /// The move would put files in the place of this submodule or into its folder, and that, or a
+    /// submodule inside it, may have commits that the branch's version lacks; nothing was changed.
     #[error("{}", nested::submodule_in_the_way_text("your team", path))]
     SubmoduleInTheWay {
         /// Relative to the repository's top folder.
@@ -196,8 +196,8 @@ pub enum SyncError {
         paths: Box<[String]>,
         /// Those of `paths` that are git repositories of their own, which have to be emptied but stay.
         repositories: Box<[String]>,
-        /// Submodules that the command would replace by a file although they, or one inside them, may
-        /// have commits that the branch's version lacks.
+        /// Submodules that the command would put files in the place of although they, or one inside
+        /// them, may have commits that the branch's version lacks. One may be in `repositories` too.
         submodules: Box<[String]>,
         /// Whether the commits come only from other branches than the one my branch is tied to.
         other: bool,
@@ -267,6 +267,20 @@ fn move_first_text(paths: &[String], repositories: &[String], submodules: &[Stri
             path_list(&files)
         ));
     }
+    // Before a folder is emptied, which would break its link to its git folder.
+    if !submodules.is_empty() {
+        let (these, them, place) = match submodules {
+            [_] => ("the submodule", "it", "its place"),
+            _ => ("the submodules", "them", "their place"),
+        };
+        asks.push(format!(
+            "commit and push what you changed in {these} {} or in a submodule inside {them}, copy the \
+             files there that git ignores to another folder, and run git submodule update --init \
+             --recursive --checkout in the top folder of your git repository: the command would put \
+             one or more files in {place}, and there may be commits that your branch's version lacks.",
+            path_list(submodules)
+        ));
+    }
     match &tracked[..] {
         [] => {}
         [one] => asks.push(format!(
@@ -296,19 +310,6 @@ fn move_first_text(paths: &[String], repositories: &[String], submodules: &[Stri
              would write there.",
             path_list(repositories)
         )),
-    }
-    if !submodules.is_empty() {
-        let (these, them) = match submodules {
-            [_] => ("the submodule", "it"),
-            _ => ("the submodules", "them"),
-        };
-        asks.push(format!(
-            "commit and push what you changed in {these} {} or in a submodule inside {them}, and run \
-             git submodule update --init --recursive in the top folder of your git repository: the \
-             command would replace {them} with a file, and there may be commits that your branch's \
-             version lacks.",
-            path_list(submodules)
-        ));
     }
     let mut text = "\n".to_owned();
     for (at, ask) in asks.iter().enumerate() {

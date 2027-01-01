@@ -550,9 +550,11 @@ pub(super) fn in_the_way_text(whose: &str, path: &str, submodule: bool, tracked:
 /// the folder away would break its link to its git folder, so the commits have to be pushed.
 pub(super) fn submodule_in_the_way_text(whose: &str, path: &str) -> String {
     format!(
-        "Nothing was changed: {whose} has a file in the place of the submodule {path}, and the folder \
-         {path} on this computer may have commits that your branch's version of it lacks. Commit and \
-         push what you changed in it or in a submodule inside it. Then run git submodule update \
-         --init --recursive in the top folder of your git repository, and try again."
+        "Nothing was changed: {whose} has one or more files in the place of the submodule {path}, and \
+         the folder {path} on this computer may have commits that your branch's version of it lacks. \
+         Commit and push what you changed in it or in a submodule inside it. Copy the files there \
+         that git ignores to another folder, since the next step may replace them. Then run git \
+         submodule update --init --recursive --checkout in the top folder of your git repository, and \
+         try again."
     )
 }

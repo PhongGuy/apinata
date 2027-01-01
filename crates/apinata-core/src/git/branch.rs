@@ -755,8 +755,8 @@ pub enum SwitchError {
         /// Whether git tracks files in the folder, so that only its `.git` has to leave.
         tracked: bool,
     },
-    /// The move would put a file in the place of this submodule, and its folder, or that of a submodule
-    /// inside it, may have commits that the branch's version lacks; nothing was changed.
+    /// The move would put files in the place of this submodule or into its folder, and that, or a
+    /// submodule inside it, may have commits that the branch's version lacks; nothing was changed.
     #[error("{}", nested::submodule_in_the_way_text("the branch", path))]
     SubmoduleInTheWay {
         /// Relative to the repository's top folder.

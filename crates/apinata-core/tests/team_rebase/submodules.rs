@@ -2,6 +2,7 @@
 //! everything takes, and what goes on beside them.
 
 use super::half_done::{marked, snapshot, text};
+use super::nested::empty;
 use super::*;
 use crate::git_support::SCRUBBED;
 #[cfg(unix)]
@@ -1226,6 +1227,11 @@ fn a_file_for(sb: &Sandbox, rel: &str, file: &str) -> String {
 /// Every pull, and a switch to a branch at the team's commit that is here or only on the server.
 const MOVES: [&str; 5] = ["rebase", "pull", "squash", "switch", "switch to remote"];
 
+/// What [`go`] gives for a refusal that asks to move the folder `path` or what is in it.
+fn to_move(path: &str) -> String {
+    format!("{path}, to be moved")
+}
+
 /// Goes to the team's commit by `way`. An error is the submodule that a refusal names.
 fn go(sb: &Sandbox, way: &str, col: &Path, ago: u64) -> Result<(), String> {
     let (copies, flag) = (sb.path().join("copies"), CancelFlag::new());
@@ -1253,6 +1259,8 @@ fn go(sb: &Sandbox, way: &str, col: &Path, ago: u64) -> Result<(), String> {
             return match switch_branch(col, next.unwrap(), &opts) {
                 Ok(_) => Ok(()),
                 Err(SwitchError::SubmoduleInTheWay { path }) => Err(path),
+                Err(SwitchError::RepositoryInTheWay { path, .. }) => Err(to_move(&path)),
+                Err(SwitchError::WouldOverwrite { paths }) => Err(to_move(&paths.join(", "))),
                 Err(other) => panic!("{way}: {other:?}"),
             };
         }
@@ -1260,12 +1268,19 @@ fn go(sb: &Sandbox, way: &str, col: &Path, ago: u64) -> Result<(), String> {
     match done {
         Ok(()) => Ok(()),
         Err(SyncError::SubmoduleInTheWay { path }) => Err(path),
+        Err(SyncError::RepositoryInTheWay { path, .. }) => Err(to_move(&path)),
+        Err(SyncError::InTheWay { paths }) => Err(to_move(&paths.join(", "))),
         Err(other) => panic!("{way}: {other:?}"),
     }
 }
 
 /// `way` names the submodule `rel`, and everything stays as it was.
 fn refused(sb: &Sandbox, way: &str, col: &Path, rel: &str, ago: u64) {
+    refused_as(sb, way, col, rel, rel, ago);
+}
+
+/// [`refused`], where [`go`] gives `want`.
+fn refused_as(sb: &Sandbox, way: &str, col: &Path, rel: &str, want: &str, ago: u64) {
     let at = || {
         let status = sb.git(col, &["status", "--porcelain=v2", "--branch"]);
         let head = |line: &&str| !line.starts_with("# branch.ab");
@@ -1273,7 +1288,7 @@ fn refused(sb: &Sandbox, way: &str, col: &Path, rel: &str, ago: u64) {
         (status, rev(sb, &col.join(rel), "HEAD"), snapshot(col))
     };
     let before = at();
-    assert_eq!(go(sb, way, col, ago), Err(rel.to_owned()), "{way}");
+    assert_eq!(go(sb, way, col, ago), Err(want.to_owned()), "{way}");
     assert_eq!(at(), before, "{way}");
     assert!(!marked(sb, col), "no move was recorded");
 }
@@ -1284,9 +1299,32 @@ fn push_mine(sb: &Sandbox, sub: &Path) {
 }
 
 /// The command that a refusal names.
+const UPDATE: [&str; 7] = [
+    "-c",
+    ALLOW,
+    "submodule",
+    "update",
+    "--init",
+    "--recursive",
+    "--checkout",
+];
+
 fn update_all(sb: &Sandbox, ago: u64, col: &Path) {
-    let update = ["-c", ALLOW, "submodule", "update", "--init", "--recursive"];
-    sb.git_ago(ago, col, &update);
+    sb.git_ago(ago, col, &UPDATE);
+}
+
+/// A clone whose `sub` has the commit of mine that is returned, and a file `mine.yml`. The team has
+/// moved `sub` since, so it isn't clear that I did.
+fn with_my_commit(sb: &Sandbox) -> (PathBuf, String) {
+    let (col, ids) = shared_submodule(sb, "sub");
+    let sub = col.join("sub");
+    write(&sub, "mine.yml", "mine\n");
+    sb.git(&sub, &["add", "mine.yml"]);
+    sb.git_ago(7000, &sub, &["commit", "-q", "-m", "mine"]);
+    team_moves(sb, "sub", &ids[2]);
+    pull_by_hand(sb, 6000, &col);
+    let mine = rev(sb, &sub, "HEAD");
+    (col, mine)
 }
 
 /// It isn't clear that I moved the submodule, so nothing stops for that. The file would still take
@@ -1386,6 +1424,143 @@ fn a_file_for_a_submodule_with_a_commit_of_mine_further_in_is_refused() {
             assert_eq!(text(&col, "sub"), "theirs\n");
             assert_eq!(rev(&sb, &sb.path().join("inner"), "mine"), mine);
         }
+    }
+}
+
+/// The system writes such a file again and again, and there is nothing to push.
+#[test]
+fn a_system_file_further_in_does_not_stop_a_pull() {
+    for name in [".DS_Store", "Thumbs.db"] {
+        for way in &MOVES[..3] {
+            let sb = Sandbox::new();
+            let col = with_inner(&sb);
+            write(&col, &format!("sub/in/{name}"), "x\n");
+            let tip = a_file_for(&sb, "sub", "sub");
+            go(&sb, way, &col, 5000).unwrap();
+            assert_eq!(rev(&sb, &col, "HEAD"), tip);
+            assert_eq!(text(&col, "sub"), "theirs\n");
+        }
+    }
+}
+
+/// The submodule in the middle tells git to say nothing about the innermost one.
+#[test]
+fn a_hidden_commit_of_mine_two_levels_in_is_refused() {
+    for way in MOVES {
+        let sb = Sandbox::new();
+        let col = with_inner(&sb);
+        let (lib, inner) = (sb.path().join("lib"), sb.path().join("inner"));
+        let deepest = sb.repo("deepest");
+        write(&deepest, "d.yml", "1\n");
+        sb.commit_all(&deepest, "one");
+        let url = deepest.to_str().unwrap();
+        sb.git(
+            &inner,
+            &["-c", ALLOW, "submodule", "add", "-q", url, "deep"],
+        );
+        let hide = [
+            "config",
+            "-f",
+            ".gitmodules",
+            "submodule.deep.ignore",
+            "all",
+        ];
+        sb.git(&inner, &hide);
+        sb.commit_all(&inner, "with deep");
+        let pull = ["-c", ALLOW, "pull", "-q", "--ff-only", "origin", "main"];
+        sb.git(&lib.join("in"), &pull);
+        sb.commit_all(&lib, "inner moved");
+        newest_lib(&sb, 6500, &col, true);
+
+        let deep = col.join("sub/in/deep");
+        write(&deep, "d.yml", "mine\n");
+        sb.git_ago(6000, &deep, &["commit", "-q", "-a", "-m", "mine"]);
+        let mine = rev(&sb, &deep, "HEAD");
+        a_file_for(&sb, "sub", "sub");
+        refused(&sb, way, &col, "sub", 5000);
+        assert_eq!(rev(&sb, &deep, "HEAD"), mine);
+        push_mine(&sb, &deep);
+        update_all(&sb, 4500, &col);
+        go(&sb, way, &col, 4000).unwrap();
+        assert_eq!(text(&col, "sub"), "theirs\n");
+        assert_eq!(rev(&sb, &deepest, "mine"), mine);
+    }
+}
+
+/// Emptied first, the folder would lose its git folder, and with that my commit its place.
+#[test]
+fn a_folder_for_a_submodule_with_a_commit_of_mine_asks_to_push_first() {
+    for way in MOVES {
+        let sb = Sandbox::new();
+        let (col, mine) = with_my_commit(&sb);
+        let sub = col.join("sub");
+        write(&sub, "mine.yml", "edited\n");
+        write(&sub, "note.yml", "new\n");
+        let tip = a_file_for(&sb, "sub", "sub/s.yml");
+        refused(&sb, way, &col, "sub", 5000);
+
+        // Without the commit that the text asks for, git stops and the edit stays.
+        push_mine(&sb, &sub);
+        assert!(!fed(&sb, &col, &UPDATE, "").status.success());
+        assert_eq!(text(&sub, "mine.yml"), "edited\n");
+        assert_eq!(rev(&sb, &sub, "HEAD"), mine);
+        sb.git_ago(4800, &sub, &["commit", "-q", "-a", "-m", "the edit"]);
+        let edit = rev(&sb, &sub, "HEAD");
+        push_mine(&sb, &sub);
+        update_all(&sb, 4500, &col);
+
+        // Nothing of mine but the new file is in there by now.
+        assert_eq!(go(&sb, way, &col, 4000), Err(to_move("sub")), "{way}");
+        empty(&sb, &sub);
+        go(&sb, way, &col, 3000).unwrap();
+        assert_eq!(rev(&sb, &col, "HEAD"), tip);
+        assert_eq!(text(&col, "sub/s.yml"), "theirs\n");
+        assert_eq!(text(&sb.path().join("away"), "note.yml"), "new\n");
+        assert_eq!(rev(&sb, &sb.path().join("lib"), "mine"), edit);
+        assert_eq!(rev(&sb, &sb.path().join("lib"), "mine^"), mine);
+    }
+}
+
+/// Such a folder can move: its git folder goes with it. Git may have no address to update it from.
+#[test]
+fn a_submodule_with_its_git_folder_inside_is_emptied() {
+    for file in ["sub", "sub/s.yml"] {
+        for way in MOVES {
+            let sb = Sandbox::new();
+            let (col, mine) = with_my_commit(&sb);
+            let (sub, away) = (col.join("sub"), sb.path().join("away"));
+            sb.git(&sub, &["config", "--unset", "core.worktree"]);
+            fs::remove_file(sub.join(".git")).unwrap();
+            fs::rename(col.join(".git/modules/sub"), sub.join(".git")).unwrap();
+            a_file_for(&sb, "sub", file);
+            refused_as(&sb, way, &col, "sub", &to_move("sub"), 5000);
+            empty(&sb, &sub);
+            go(&sb, way, &col, 4000).unwrap();
+            assert_eq!(text(&col, file), "theirs\n");
+            assert_eq!(rev(&sb, &away, "HEAD"), mine);
+        }
+    }
+}
+
+/// With these settings a `submodule update` without `--checkout` keeps my commit in the folder.
+#[test]
+fn the_advice_works_whatever_the_update_setting() {
+    for setting in ["merge", "rebase", "none"] {
+        let sb = Sandbox::new();
+        let (col, mine) = with_my_commit(&sb);
+        sb.git(&col, &["config", "submodule.sub.update", setting]);
+        a_file_for(&sb, "sub", "sub");
+        refused(&sb, "rebase", &col, "sub", 5000);
+        push_mine(&sb, &col.join("sub"));
+        let there = || rev(&sb, &col.join("sub"), "HEAD");
+        let wanted = rev(&sb, &col, ":sub");
+        sb.git_ago(4800, &col, &UPDATE[..6]);
+        assert_ne!(there(), wanted, "{setting}");
+        update_all(&sb, 4500, &col);
+        assert_eq!(there(), wanted, "{setting}");
+        go(&sb, "rebase", &col, 4000).unwrap();
+        assert_eq!(text(&col, "sub"), "theirs\n");
+        assert_eq!(rev(&sb, &sb.path().join("lib"), "mine"), mine);
     }
 }
 
