@@ -1,11 +1,12 @@
 //! Repositories of their own inside the collection's repository, which git does not look into.
 
-use std::path::Path;
-use std::{iter, slice};
+use std::ffi::OsString;
+use std::path::{Component, Path};
+use std::{io, iter, slice};
 
 use super::dotenv::printed;
 use super::own_files::quoted;
-use super::settle::{rel_path, shown_list};
+use super::settle::{full_id, rel_path, shown_list};
 use super::write::under_link;
 use super::{GitError, GitOptions, run, twins};
 
@@ -115,8 +116,9 @@ pub(super) struct Moved {
 
 /// Look for `missing` paths in the repositories `folders`, named as [`repositories`] does. A file
 /// counts when it lies there as it did in some folder above it, with the content git has; a
-/// submodule when its commit is there. Only the first repository with a match is told. Whether
-/// somebody moved it there can't be known, and what can't be read is an error.
+/// submodule when its repository is there. A copy of the whole collection holds no moved files. Only
+/// the first repository with a match is told. Whether somebody moved it there can't be known, and
+/// what can't be read is an error.
 pub(super) fn moved_into(
     missing: &[Missing],
     folders: &[Vec<u8>],
@@ -133,7 +135,16 @@ pub(super) fn moved_into(
             }
         }
     }
-    let same = same_content(places, top, options)?;
+    let mut same = same_content(places, top, options)?;
+    if !same.is_empty() {
+        let roots = roots(top, options)?;
+        for folder in folders {
+            let matches = same.iter().any(|place| place.folder == folder);
+            if matches && !roots.is_empty() && has_all(top, folder, &roots, options)? {
+                same.retain(|place| place.folder != folder);
+            }
+        }
+    }
     // The order of `missing`, not the one in which git was asked.
     let first = missing.iter().find_map(|file| {
         let mut same = same.iter();
@@ -156,7 +167,7 @@ pub(super) fn moved_into(
     }
     for module in missing.iter().filter(|module| module.submodule) {
         for folder in folders {
-            if has_commit(top, folder, &module.id, options)? {
+            if is_copy_of(top, folder, module, options)? {
                 return Ok(Some(Moved {
                     paths: vec![module.path.clone()],
                     submodule: true,
@@ -191,7 +202,7 @@ fn holds_text(top: &Path, name: &[u8]) -> Result<bool, GitError> {
     match top.join(&rel).symlink_metadata() {
         Ok(meta) => Ok(meta.is_file() && meta.len() > 0 && !under_link(top, &rel)),
         Err(e) if twins::not_there(&e) => Ok(false),
-        Err(e) => Err(GitError::Io(e)),
+        Err(e) => Err(no_look(name, &e)),
     }
 }
 
@@ -226,19 +237,147 @@ fn same_content<'a>(
     Ok(same)
 }
 
-/// Whether the repository `folder` has the commit `id`.
-fn has_commit(top: &Path, folder: &[u8], id: &str, options: &GitOptions) -> Result<bool, GitError> {
-    let Ok(rel) = rel_path(&bare(folder)) else {
+/// The commits without a parent that HEAD goes back to; none before the first commit.
+fn roots(top: &Path, options: &GitOptions) -> Result<Vec<String>, GitError> {
+    let Some(head) = full_id(top, "HEAD", options)? else {
+        return Ok(Vec::new());
+    };
+    let listed = printed(&["rev-list", "--max-parents=0", &head], top, options)?;
+    let listed = String::from_utf8_lossy(&listed);
+    Ok(listed.lines().map(str::to_owned).collect())
+}
+
+/// Whether the repository `folder` is the one of the submodule `module`: it has the commit, or git
+/// made it for that place. A submodule with a `.git` folder of its own doesn't say where it
+/// belongs, so there it counts that HEAD's history had its commit at that place.
+fn is_copy_of(
+    top: &Path,
+    folder: &[u8],
+    module: &Missing,
+    options: &GitOptions,
+) -> Result<bool, GitError> {
+    if has_all(top, folder, slice::from_ref(&module.id), options)? {
+        return Ok(true);
+    }
+    let Ok(place) = rel_path(&module.path) else {
         return Ok(false);
     };
-    // The settings of a submodule that was moved name its old folder, and without one git stops.
-    let args = ["--work-tree=.", "cat-file", "-e", id];
-    let out = run::git(&args, &top.join(rel), options)?;
+    let args = ["config", "--get", "core.worktree"];
+    let Some(out) = git_in(top, folder, &args, None, options)? else {
+        return Ok(false);
+    };
     match out.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
+        Some(0) => {
+            let args = ["rev-parse", "--absolute-git-dir"];
+            let dir = git_in(top, folder, &args, None, options)?;
+            let dir = dir.filter(|dir| dir.status.success());
+            let dir = dir.and_then(|dir| run::line_path(&dir.stdout));
+            let (Some(mut at), Some(tree)) = (dir, run::line_path(&out.stdout)) else {
+                let why = format!("git did not say where {} belongs", told(folder));
+                return Err(GitError::Malformed(why));
+            };
+            // By name only, since the place itself is gone.
+            for part in tree.components() {
+                match part {
+                    Component::CurDir => {}
+                    Component::ParentDir => {
+                        at.pop();
+                    }
+                    other => at.push(other),
+                }
+            }
+            Ok(at == top.join(place))
+        }
+        Some(1) => was_at(top, folder, &place, options),
         _ => Err(out.failed(&args)),
     }
+}
+
+/// Whether HEAD's history ever had the commit that is checked out in `folder` as a submodule at
+/// `place`.
+fn was_at(top: &Path, folder: &[u8], place: &Path, options: &GitOptions) -> Result<bool, GitError> {
+    let args = ["rev-parse", "--verify", "-q", "HEAD"];
+    let here = git_in(top, folder, &args, None, options)?;
+    let here = here.filter(|here| here.status.success());
+    let (Some(here), Some(head)) = (here, full_id(top, "HEAD", options)?) else {
+        return Ok(false);
+    };
+    let find = format!(
+        "--find-object={}",
+        String::from_utf8_lossy(&here.stdout).trim()
+    );
+    // The person's settings could follow renames, hide submodules or add signatures to the list.
+    let args = [
+        "--literal-pathspecs",
+        "-c",
+        "log.follow=false",
+        "log",
+        "-1",
+        "--format=%H",
+        "--no-show-signature",
+        "--full-history",
+        "--ignore-submodules=none",
+        &find,
+        &head,
+        "--",
+    ];
+    let mut args: Vec<OsString> = args.into_iter().map(OsString::from).collect();
+    args.push(place.into());
+    let out = run::git(&args, top, options)?;
+    match out.status.success() {
+        true => Ok(!out.stdout.trim_ascii().is_empty()),
+        false => Err(out.failed(&args)),
+    }
+}
+
+/// Whether the repository `folder` has every commit of `ids`.
+fn has_all(
+    top: &Path,
+    folder: &[u8],
+    ids: &[String],
+    options: &GitOptions,
+) -> Result<bool, GitError> {
+    let args = ["cat-file", "--batch-check"];
+    let input = ids.iter().flat_map(|id| format!("{id}\n").into_bytes());
+    let Some(out) = git_in(top, folder, &args, Some(input.collect()), options)? else {
+        return Ok(false);
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    if !out.status.success() || text.lines().count() != ids.len() {
+        return Err(out.failed(&args));
+    }
+    Ok(!text.lines().any(|line| line.ends_with(" missing")))
+}
+
+/// Git in the repository `folder`; `None` when this system can't have a folder of that name.
+fn git_in(
+    top: &Path,
+    folder: &[u8],
+    args: &[&str],
+    input: Option<Vec<u8>>,
+    options: &GitOptions,
+) -> Result<Option<run::Output>, GitError> {
+    let Ok(rel) = rel_path(&bare(folder)) else {
+        return Ok(None);
+    };
+    // The settings of a submodule that was moved name its old folder, and without one git stops.
+    let args = [&["--work-tree=."], args].concat();
+    let out = run::git_input(&args, input.unwrap_or_default(), &top.join(rel), options);
+    out.map(Some).map_err(|e| match e {
+        GitError::Io(e) => no_look(folder, &e),
+        other => other,
+    })
+}
+
+/// The error about git's path `name`, which could not be looked up.
+fn no_look(name: &[u8], why: &io::Error) -> GitError {
+    let text = format!("{} cannot be looked up: {why}", told(name));
+    GitError::Io(io::Error::new(why.kind(), text))
+}
+
+/// Git's path `name` as the person reads it.
+fn told(name: &[u8]) -> String {
+    shown_list(&[bare(name)])
 }
 
 /// `folder` as git listed it, without the `/` at its end.
@@ -251,11 +390,11 @@ impl Moved {
     /// say that sync goes on. To stage a submodule's new place is no way out: without its entry in
     /// `.gitmodules` nobody could fetch it.
     pub(super) fn held_text(&self) -> String {
-        let folder = shown_list(slice::from_ref(&self.folder));
-        let path = shown_list(&self.paths[..1]);
+        let folder = told(&self.folder);
+        let path = told(&self.paths[0]);
         if self.submodule {
             return format!(
-                "The submodule {path} is missing from its place, and its commit is in {folder}. \
+                "The submodule {path} is missing from its place, and its repository is in {folder}. \
                  Going on would remove it for your team, so nothing is sent. Move it back to {path}, \
                  then use git mv to move it. If your team should lose it, stage its deletion in \
                  Changes. Sync goes on by itself."

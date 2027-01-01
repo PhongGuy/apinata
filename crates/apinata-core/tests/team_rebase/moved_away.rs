@@ -3,6 +3,7 @@
 
 use super::half_done::{snapshot, text};
 use super::nested::{repository, with_submodule, with_submodule_at};
+use super::own_files::{add_submodule, on_main};
 use super::*;
 
 use std::collections::BTreeMap;
@@ -53,7 +54,7 @@ fn one_file(path: &str, folder: &str) -> String {
 
 fn submodule(path: &str, folder: &str) -> String {
     format!(
-        "The submodule {path} is missing from its place, and its commit is in {folder}. Going on \
+        "The submodule {path} is missing from its place, and its repository is in {folder}. Going on \
          would remove it for your team, so nothing is sent. Move it back to {path}, then use git mv \
          to move it. If your team should lose it, stage its deletion in Changes. Sync goes on by \
          itself."
@@ -209,6 +210,27 @@ fn a_submodule_moved_by_hand_stops_the_commit() {
     }
 }
 
+/// A pull moves only the pointer, so the copy on disk does not have the commit that git looks for.
+#[test]
+fn a_submodule_without_the_teams_new_commit_is_recognised() {
+    for own_folder in [false, true] {
+        let sb = Sandbox::new();
+        let col = with_submodule_at(&sb, "d/sub");
+        let lib = sb.path().join("lib");
+        if own_folder {
+            // As after `git submodule add` for a repository that was there already.
+            fs::remove_dir_all(col.join("d/sub")).unwrap();
+            sb.git(&col, &["clone", "-q", lib.to_str().unwrap(), "d/sub"]);
+            assert!(clean(&sb, &col) && col.join("d/sub/.git").is_dir());
+        }
+        let new = edit(&sb, &lib, &[("s.yml", Some("2\n"))]);
+        on_main(&sb, |seed| add_submodule(&sb, seed, "d/sub", &new));
+        pull(&sb, &col, &sb.path().join("copies")).unwrap();
+        mv(&col, "d", "e");
+        assert_eq!(told(&sb, &col), submodule("d/sub", "e/sub"));
+    }
+}
+
 #[test]
 fn a_submodule_moved_with_git_never_stops() {
     let sb = Sandbox::new();
@@ -264,6 +286,79 @@ fn a_worktree_of_the_collection_inside_it_does_not_stop_a_deletion() {
     assert!(commits(&sb, &col));
     assert!(!has(&sb, &col, "api/r.yml"));
     assert_eq!(text(&col, "wt/api/r.yml"), "r\n");
+}
+
+/// It has every file of the collection, so one with a twin higher up lies there as if moved.
+#[test]
+fn a_copy_of_the_collection_inside_it_is_no_place_for_moved_files() {
+    for clone in [false, true] {
+        let sb = Sandbox::new();
+        let files = [("LICENSE", Some("l\n")), ("x/y/LICENSE", Some("l\n"))];
+        let col = base_with(&sb, &files);
+        // By name, since `add -A` would take the copy in.
+        let commit_one = |rel: &str| {
+            write(&col, rel, "r\n");
+            sb.git(&col, &["add", rel]);
+            sb.git(&col, &["commit", "-q", "-m", "one"]);
+        };
+        if clone {
+            sb.git(&col, &["clone", "-q", ".", "copy"]);
+            // It is behind by then.
+            commit_one("later.yml");
+        } else {
+            sb.git(&col, &["worktree", "add", "-q", "-b", "wt", "copy"]);
+        }
+        fs::remove_dir_all(col.join("x")).unwrap();
+        assert!(commits(&sb, &col), "clone: {clone}");
+        assert!(has(&sb, &col, "LICENSE") && !has(&sb, &col, "x/y/LICENSE"));
+        assert!(!has(&sb, &col, "copy"));
+        // A folder that was moved is still found beside it.
+        commit_one("api/r.yml");
+        own_git(&sb, &col, "api", true);
+        mv(&col, "api", "renamed");
+        assert_eq!(told(&sb, &col), one_file("api/r.yml", "renamed"));
+    }
+}
+
+/// Its first commit is one of the collection's, which doesn't make it a copy of the collection.
+#[test]
+fn a_repository_that_was_merged_into_the_collection_is_no_copy_of_it() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    let lib = repository(&sb, sb.path(), "lib");
+    sb.git(&col, &["fetch", "-q", lib.to_str().unwrap(), "main"]);
+    let merge = [
+        "merge",
+        "-q",
+        "-s",
+        "ours",
+        "--no-commit",
+        "--allow-unrelated-histories",
+    ];
+    sb.git(&col, &[&merge[..], &["FETCH_HEAD"]].concat());
+    sb.git(&col, &["read-tree", "--prefix=api/", "-u", "FETCH_HEAD"]);
+    sb.git(&col, &["commit", "-q", "-m", "join"]);
+    fs::rename(lib.join(".git"), col.join("api/.git")).unwrap();
+    assert!(clean(&sb, &col));
+    mv(&col, "api", "renamed");
+    assert_eq!(told(&sb, &col), one_file("api/n.yml", "renamed"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_opened_is_named() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("api/deep/r.yml", Some("r\n"))]);
+    own_git(&sb, &col, "api", false);
+    mv(&col, "api", "renamed");
+    let shut = crate::common::ModeGuard::set(col.join("renamed/deep"), 0);
+    let got = commit_all(&col, "m", &sb.options());
+    assert!(
+        matches!(&got, Err(CommitError::Git(e)) if e.to_string().contains("renamed/deep/r.yml")),
+        "{got:?}"
+    );
+    drop(shut);
+    assert!(has(&sb, &col, "api/deep/r.yml"));
 }
 
 #[cfg(unix)]
