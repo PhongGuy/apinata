@@ -2636,7 +2636,7 @@ impl RequestEditor {
 
     // The same without the secret.
     fn holds_typed(&self, cx: &App) -> bool {
-        self.settings.read(cx).tags().read(cx).holds_tag()
+        self.settings.read(cx).tags().read(cx).holds_tag(cx)
             || self.held_method(cx).is_some()
             || match self.kind(cx) {
                 RequestKind::Websocket => self.ws_messages.read(cx).holds_title(cx),

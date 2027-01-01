@@ -7,8 +7,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, Entity, EventEmitter, Focusable, KeyDownEvent, Subscription, TestSupportExt,
-    Window, div,
+    AnyWindowHandle, App, Entity, EventEmitter, Focusable, KeyDownEvent, Subscription,
+    TestSupportExt, Window, div,
 };
 
 use crate::held_text;
@@ -142,8 +142,9 @@ impl TagField {
                 &input,
                 window,
                 cx,
-                |t: &Self, _| t.holds_tag(),
-                |this: &mut Self, _, window, cx| {
+                Self::holds_tag,
+                |this: &mut Self, input, window, cx| {
+                    this.model.hold(input.read(cx).value().to_string());
                     let changed = this.model.enter();
                     this.show_pending(window, cx);
                     if changed {
@@ -177,16 +178,20 @@ impl TagField {
     }
 
     /// Whether the text typed would add a tag; a blank one or a tag already there would not.
-    pub fn holds_tag(&self) -> bool {
-        self.model.clone().blur()
+    pub fn holds_tag(&self, cx: &App) -> bool {
+        // Read from the box: text an input method still composes is not in the model yet.
+        let mut shown = self.model.clone();
+        shown.hold(self.input.read(cx).value().to_string());
+        shown.blur()
     }
 
     /// Makes the text typed a chip and returns all the tags, for the caller to send ahead of a
     /// save; `None`, with the text left alone, when it would add none.
     pub fn take_tag(&mut self, cx: &mut Context<Self>) -> Option<Vec<String>> {
-        if !self.holds_tag() {
+        if !self.holds_tag(cx) {
             return None;
         }
+        self.model.hold(self.input.read(cx).value().to_string());
         self.model.enter();
         let (field, window) = (cx.entity(), self.window);
         cx.defer(move |cx| {

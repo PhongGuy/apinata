@@ -416,6 +416,39 @@ fn closing_asks_about_text_being_composed(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui_kit::test]
+fn a_tag_being_composed_counts_as_typed(cx: &mut TestAppContext) {
+    let (col, tag) = (crate::held_boxes::collection(), &boxes()[4]);
+    let s = started(cx, &col);
+    crate::held_boxes::show(cx, &s, tag);
+    let tab = s.ws.read_with(cx, |w, _| w.tabs().active().unwrap().id);
+    let input = editor_of(cx, &s, tab).read_with(cx, |e, cx| {
+        let tags = e.settings().read(cx).tags().clone();
+        tags.read(cx).input().clone()
+    });
+    cx.update_window(s.win, |_, w, cx| {
+        w.activate_window();
+        input.read(cx).focus_handle(cx).focus(w, cx)
+    })
+    .unwrap();
+    let a = Target::Request(ip("a.yml"));
+    compose(cx, &s, &input, "slo");
+    assert_eq!(waiting(cx, &s, &a), Some(Waiting::Typing));
+    assert!(marked(cx, &s));
+    assert!(pull_refusal(cx, &s.ws, &s.root).is_some());
+    compose(cx, &s, &input, "");
+    assert_eq!(waiting(cx, &s, &a), None, "cancelled");
+    compose(cx, &s, &input, "slow");
+    act(cx, &s, CloseTab);
+    assert!(confirm_open(cx), "no question asked");
+    answer_confirm(cx, "confirm-cancel");
+    cx.run_until_parked();
+    assert!(holding(cx, &s), "taken from its box");
+    act(cx, &s, SaveActive);
+    assert!(crate::held_boxes::file(&s, tag).contains(tag.written));
+    assert!(!holding(cx, &s), "sent, yet still counted");
+}
+
 // The edit that takes the box away is refused, so no snapshot follows it.
 #[gpui_kit::test]
 fn a_removed_certificate_takes_its_mark_along_in_a_read_only_folder(cx: &mut TestAppContext) {

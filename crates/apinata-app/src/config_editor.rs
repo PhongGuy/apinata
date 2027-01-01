@@ -844,7 +844,7 @@ impl ConfigEditor {
     }
 
     fn holds_tag(&self, cx: &App) -> bool {
-        (self.tags.as_ref()).is_some_and(|t| t.read(cx).holds_tag())
+        (self.tags.as_ref()).is_some_and(|t| t.read(cx).holds_tag(cx))
     }
 
     /// Whether what is shown differs from the saved file, counting text a box still holds back,
