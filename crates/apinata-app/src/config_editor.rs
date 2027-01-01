@@ -987,6 +987,8 @@ impl ConfigEditor {
             .workspace
             .update(cx, |w, cx| w.send_from(&root, command, basis, cx));
         self.history.bind(id);
+        // A refused edit changes no snapshot, and the control behind it may have dropped a box.
+        cx.defer(crate::held_text::publish);
         if let (Some(id), Some(section)) = (id, section) {
             self.sent.insert(id, section);
         }

@@ -5,10 +5,12 @@ use crate::discard_drops_typing::{CERT, PROXY, REQUEST_OAUTH2, leaks, type_keys}
 use crate::git_support::{Sandbox, path_with, write};
 use crate::held_boxes::{act, boxes, folder_tag, holding, typed};
 use crate::support;
+use crate::typing_read_only::read_only;
 use crate::typing_waits::pull_refusal;
 
 use std::sync::Arc;
 
+use apinata_app::auth_section::AuthMode;
 use apinata_app::branch_dialog;
 use apinata_app::command::{Command, Target, TreeOp};
 use apinata_app::config_editor::{ConfigEditor, ConfigSection};
@@ -19,11 +21,16 @@ use apinata_app::request_editor::Section;
 use apinata_app::shell::PullBranch;
 use apinata_app::sidebar::marker_id;
 use apinata_app::snapshot::Waiting;
+use apinata_app::tab_area::CloseTab;
 use apinata_app::tabs::TabKind;
 use apinata_core::MemoryStore;
 use gpui_kit::component::input::InputState;
+use gpui_kit::component::select::SelectEvent;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, KeyBinding, TestAppContext, VisualTestContext};
+use gpui_kit::{
+    AppContext as _, Entity, EntityInputHandler as _, Focusable as _, KeyBinding, SharedString,
+    TestAppContext, VisualTestContext,
+};
 use support::*;
 
 pub(crate) const SECRET: &str = "s3cretvalue";
@@ -321,4 +328,165 @@ fn no_box_takes_text_while_a_switch_runs(cx: &mut TestAppContext) {
         !s.ws.read_with(cx, |w, _| w.is_switching(&s.root))
     });
     assert!(running && typed.is_none(), "{running} {typed:?}");
+}
+
+/// Has an input method compose `text` in `input`, in place of what it composed before.
+fn compose(cx: &mut TestAppContext, s: &Started, input: &Entity<InputState>, text: &str) {
+    cx.update_window(s.win, |_, w, cx| {
+        input.update(cx, |i, cx| {
+            i.replace_and_mark_text_in_range(None, text, None, w, cx)
+        })
+    })
+    .unwrap();
+    frame(cx, s.win);
+}
+
+/// The request `a.yml` in a preview tab, with the box of a client secret or of its method.
+fn preview(
+    cx: &mut TestAppContext,
+    method: bool,
+) -> (tempfile::TempDir, Started, Entity<InputState>) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", REQUEST_OAUTH2),
+        ("b.yml", &request("b", "http://127.0.0.1:9/b")),
+    ]);
+    let s = started(cx, &col);
+    let tab = (s.ws).update(cx, |w, cx| w.open_item(&s.root, ip("a.yml"), true, cx));
+    frame(cx, s.win);
+    let ed = editor_of(cx, &s, tab.expect("a tab"));
+    let input = cx
+        .update_window(s.win, |_, w, cx| {
+            w.activate_window();
+            ed.update(cx, |e, cx| {
+                if method {
+                    e.open_custom_method(w, cx);
+                    return e.custom_method_input().clone();
+                }
+                e.show(Section::Auth, cx);
+                let oauth2 = e.auth().read(cx).oauth2().clone();
+                let input = oauth2.read(cx).input(OAuth2Field::ClientSecret).clone();
+                input.read(cx).focus_handle(cx).focus(w, cx);
+                input
+            })
+        })
+        .unwrap();
+    frame(cx, s.win);
+    (col, s, input)
+}
+
+// An input method tells of no change until its composition ends.
+#[gpui_kit::test]
+fn text_being_composed_counts_as_typed(cx: &mut TestAppContext) {
+    let a = Target::Request(ip("a.yml"));
+    for method in [false, true] {
+        let (_col, s, input) = preview(cx, method);
+        compose(cx, &s, &input, "k");
+        assert_eq!(waiting(cx, &s, &a), Some(Waiting::Typing), "{method}");
+        assert!(marked(cx, &s), "{method}");
+        assert!(pull_refusal(cx, &s.ws, &s.root).is_some(), "{method}");
+        if method {
+            let kept = s.ws.read_with(cx, |w, _| !w.tabs().entries()[0].preview);
+            assert!(kept, "the next preview takes its place");
+        }
+        compose(cx, &s, &input, "");
+        assert_eq!(waiting(cx, &s, &a), None, "{method}: cancelled");
+    }
+}
+
+#[gpui_kit::test]
+fn closing_asks_about_text_being_composed(cx: &mut TestAppContext) {
+    for method in [false, true] {
+        for window in [false, true] {
+            let what = format!("method {method}, window {window}");
+            let (_col, s, input) = preview(cx, method);
+            compose(cx, &s, &input, "ka");
+            if window {
+                let closed = VisualTestContext::from_window(s.win, cx).simulate_close();
+                assert!(!closed, "{what}: closed unasked");
+            } else {
+                cx.dispatch_action(s.win, CloseTab);
+            }
+            cx.run_until_parked();
+            assert!(confirm_open(cx), "{what}: no question asked");
+            answer_confirm(cx, "confirm-cancel");
+            cx.run_until_parked();
+            assert!(holding(cx, &s), "{what}: taken from its box");
+        }
+    }
+}
+
+// The edit that takes the box away is refused, so no snapshot follows it.
+#[gpui_kit::test]
+fn a_removed_certificate_takes_its_mark_along_in_a_read_only_folder(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let text = format!("{ROOT}config:\n{CERT}");
+    let col = write_tree(&[("opencollection.yml", &text)]);
+    let (s, _store) = read_only(cx, &sb, &col);
+    let ed = settings(cx, &s, ConfigSection::Network);
+    let network = ed.read_with(cx, |e, _| e.network().expect("a network").clone());
+    let input = network.read_with(cx, |n, _| {
+        n.cert_input(0, CertField::Passphrase).cloned().unwrap()
+    });
+    type_keys(cx, &s, &input, "x");
+    assert_eq!(waiting(cx, &s, &Target::Collection), Some(Waiting::Typing));
+    cx.update_window(s.win, |_, w, cx| {
+        network.update(cx, |n, cx| n.remove_certificate(0, w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!holding(cx, &s), "the row is gone");
+    assert_eq!(waiting(cx, &s, &Target::Collection), None);
+}
+
+/// Picks `method` for the active request. The first refused edit of a tab changes the workspace,
+/// which puts the marks right by itself; later ones do not.
+fn pick_method(cx: &mut TestAppContext, s: &Started, method: &'static str) {
+    let tab = s.ws.read_with(cx, |w, _| w.tabs().active().unwrap().id);
+    let select = editor_of(cx, s, tab).read_with(cx, |e, _| e.method_select().clone());
+    select.update(cx, |_, cx| {
+        cx.emit(SelectEvent::Confirm(Some(SharedString::from(method))))
+    });
+    frame(cx, s.win);
+}
+
+// The refused pick is undone at once, before a redraw takes the caret out of the box.
+#[gpui_kit::test]
+fn a_refused_auth_type_leaves_the_text_and_its_mark(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let col = write_tree(&[("opencollection.yml", ROOT), ("a.yml", REQUEST_OAUTH2)]);
+    let (s, _store) = read_only(cx, &sb, &col);
+    let input = secret_box(cx, &s);
+    pick_method(cx, &s, "POST");
+    type_keys(cx, &s, &input, "x");
+    let a = Target::Request(ip("a.yml"));
+    assert_eq!(waiting(cx, &s, &a), Some(Waiting::Typing));
+    let tab = s.ws.read_with(cx, |w, _| w.tabs().active().unwrap().id);
+    let auth = editor_of(cx, &s, tab).read_with(cx, |e, _| e.auth().clone());
+    cx.update_window(s.win, |_, w, cx| {
+        auth.update(cx, |a, cx| a.set_mode(AuthMode::Basic, w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    let mode = auth.read_with(cx, |a, _| a.mode());
+    assert_eq!(mode, Some(AuthMode::OAuth2));
+    assert!(holding(cx, &s), "the text is lost");
+    assert_eq!(waiting(cx, &s, &a), Some(Waiting::Typing));
+}
+
+#[gpui_kit::test]
+fn another_method_picked_drops_the_mark_in_a_read_only_folder(cx: &mut TestAppContext) {
+    for picked in ["POST", "GET"] {
+        let (sb, col) = (Sandbox::new(), crate::held_boxes::collection());
+        let (s, _store) = read_only(cx, &sb, &col);
+        crate::held_boxes::show(cx, &s, &boxes()[5]);
+        pick_method(cx, &s, "PUT");
+        crate::held_boxes::type_in(cx, &s, &boxes()[5]);
+        let a = Target::Request(ip("a.yml"));
+        assert_eq!(waiting(cx, &s, &a), Some(Waiting::Typing));
+        pick_method(cx, &s, picked);
+        assert!(!holding(cx, &s), "{picked}: the field is empty");
+        assert_eq!(waiting(cx, &s, &a), None, "{picked}");
+    }
 }

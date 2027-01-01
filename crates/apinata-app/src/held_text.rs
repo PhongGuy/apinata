@@ -36,8 +36,8 @@ fn keep_tab<V: 'static>(cx: &mut Context<V>) {
 /// Watches `input` and calls `commit` when its text is to go out: on Enter, and when the box is
 /// left. The blur a close or discard prompt causes commits nothing, so a Cancel finds the text as
 /// it was. While `held` says the view has text to send and its folder takes no edits, the text
-/// stays too. A preview tab is kept as soon as its box has text to send. The view redraws after
-/// each of these and after each keystroke.
+/// stays too. A preview tab is kept as soon as its box has text to send, one still being composed
+/// included. The view redraws after each of these and after each keystroke.
 pub(crate) fn watch<V: 'static>(
     input: &Entity<InputState>,
     window: &mut Window,
@@ -45,10 +45,24 @@ pub(crate) fn watch<V: 'static>(
     held: impl Fn(&V, &App) -> bool + 'static,
     commit: impl Fn(&mut V, &Entity<InputState>, &mut Window, &mut Context<V>) + 'static,
 ) -> Subscription {
+    let held = Rc::new(held);
+    let holds = Rc::clone(&held);
     // Enter tells of a change as well. A publish then could find the box empty and its edit not
     // sent yet, so one starts only behind the commit and what the views in between pass on.
     let committing = Rc::new(Cell::new(false));
-    cx.subscribe_in(
+    // An input method's composition is in the box's text but tells of no change until it ends, and
+    // of none when it is cancelled. Outside one the box redraws for its caret alone.
+    let (sending, composed) = (Rc::clone(&committing), Cell::new(false));
+    let composing = cx.observe(input, move |view, input, cx| {
+        let now = input.read(cx).is_composing();
+        if (composed.replace(now) || now) && !sending.get() {
+            if holds(view, cx) {
+                keep_tab(cx);
+            }
+            cx.defer(publish);
+        }
+    });
+    let typing = cx.subscribe_in(
         input,
         window,
         move |view, input, event: &InputEvent, window, cx| {
@@ -77,5 +91,6 @@ pub(crate) fn watch<V: 'static>(
             }
             cx.notify();
         },
-    )
+    );
+    Subscription::join(composing, typing)
 }
