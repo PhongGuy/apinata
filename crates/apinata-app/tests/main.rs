@@ -951,6 +951,7 @@ mod tooltip_dismiss;
 mod trusted_hosts;
 mod typing_drafts;
 mod typing_keys;
+mod typing_menu;
 mod typing_preview;
 mod typing_read_only;
 mod typing_shown;
