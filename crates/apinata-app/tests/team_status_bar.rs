@@ -3,6 +3,7 @@
 use crate::git_support::Sandbox;
 use crate::support::team::*;
 use crate::support::*;
+use apinata_app::workspace::WorkspaceEvent;
 use apinata_core::team::{Block, Role, TeamState};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
@@ -278,4 +279,81 @@ fn a_replaced_history_met_while_the_window_closes_toasts_at_the_next_start(
         settle(cx);
         assert_eq!(toasts(cx, &s), before + 1);
     }
+}
+
+/// Put a git repository of its own with one commit into the collection, all at once.
+fn repository(sb: &Sandbox, s: &Started, name: &str) {
+    let made = sb.path().join(name);
+    std::fs::create_dir(&made).unwrap();
+    std::fs::write(made.join("n.txt"), "n\n").unwrap();
+    sb.git(&made, &["init", "-q", "-b", "main"]);
+    sb.commit_all(&made, name);
+    std::fs::rename(&made, s.root.join(name)).unwrap();
+}
+
+#[gpui_kit::test]
+fn a_repository_of_its_own_is_told_once_and_stays_in_the_dialog(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), collection());
+    let bare = shared_origin(&sb, col.path());
+    let s = app(cx, &sb, &col);
+    repository(&sb, &s, "own");
+    let before = toasts(cx, &s);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    wait_for(cx, "the notice", |cx| toasts(cx, &s) > before);
+    save(cx, &sb, &bare, &s, "b.yml");
+    // A new sign-in or role replaces the loop.
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    settle(cx);
+    assert_eq!(toasts(cx, &s), before + 1);
+    let (ws, root) = (s.ws.clone(), s.root.clone());
+    let view = cx
+        .update_window(s.win, |_, w, cx| {
+            apinata_app::team_sync_dialog::open(&ws, root, w, cx)
+        })
+        .unwrap();
+    let lines = view.read_with(cx, |v, cx| v.lines(cx));
+    let want = apinata_core::own_repositories_text(&["own".to_owned()], true);
+    assert_eq!(lines.last(), want.as_ref(), "{lines:?}");
+    let sent = sb.git(&bare, &["ls-tree", "--name-only", "main"]);
+    assert!(!sent.lines().any(|path| path == "own"), "{sent}");
+}
+
+#[gpui_kit::test]
+fn a_later_repository_is_told_without_the_one_told_before(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), collection());
+    let bare = shared_origin(&sb, col.path());
+    let s = app(cx, &sb, &col);
+    let seen = events(cx, &s.ws);
+    let told = || -> Vec<Vec<String>> {
+        let told = |e: &WorkspaceEvent| match e {
+            WorkspaceEvent::TeamLeftOut { folders, .. } => Some(folders.clone()),
+            _ => None,
+        };
+        seen.borrow().iter().filter_map(told).collect()
+    };
+    repository(&sb, &s, "one");
+    repository(&sb, &s, "two");
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    save(cx, &sb, &bare, &s, "b.yml");
+    assert_eq!(told(), [["one", "two"]]);
+    repository(&sb, &s, "three");
+    save(cx, &sb, &bare, &s, "c.yml");
+    assert_eq!(told(), [vec!["one", "two"], vec!["three"]]);
+}
+
+#[gpui_kit::test]
+fn a_repository_met_while_the_window_closes_is_told_at_the_next_start(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), collection());
+    let bare = shared_origin(&sb, col.path());
+    let s = app(cx, &sb, &col);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    let before = toasts(cx, &s);
+    s.ws.update(cx, |w, cx| w.flush_teams(cx)).detach();
+    repository(&sb, &s, "own");
+    save(cx, &sb, &bare, &s, "b.yml");
+    assert_eq!(toasts(cx, &s), before, "nobody would see it");
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    wait_for(cx, "the notice", |cx| toasts(cx, &s) > before);
+    settle(cx);
+    assert_eq!(toasts(cx, &s), before + 1);
 }

@@ -197,6 +197,14 @@ pub enum WorkspaceEvent {
         /// The collection's root.
         root: PathBuf,
     },
+    /// Team sync of the collection at `root` leaves these folders out, since each is a repository
+    /// of its own, and nobody was told yet in this run of the app.
+    TeamLeftOut {
+        /// The collection's root.
+        root: PathBuf,
+        /// As in `TeamStatus::left_out`.
+        folders: Vec<String>,
+    },
     /// The read-only team collection at `root` refused its first edit or write of this loop,
     /// or a replace, kind conversion or environment import.
     TeamReadOnly {
@@ -755,6 +763,9 @@ pub struct Workspace {
     team_reruns: HashSet<PathBuf>,
     // Loops of closed collections still pushing, so a reopen waits for them and a quit too.
     team_closing: HashMap<PathBuf, Arc<TeamSync>>,
+    // The collection and folder of each left-out repository told in this run of the app. Not kept
+    // in `Team`, which a new sign-in or role replaces.
+    told_left_out: HashSet<(PathBuf, String)>,
     session: Entity<Persisted<Session>>,
     collections: Vec<CollectionEntry>,
     tabs: Tabs,
@@ -867,6 +878,7 @@ impl Workspace {
             team_resumes: HashSet::new(),
             team_reruns: HashSet::new(),
             team_closing: HashMap::new(),
+            told_left_out: HashSet::new(),
             session,
             collections: Vec::new(),
             tabs: Tabs::new(),
@@ -3623,7 +3635,7 @@ impl Workspace {
     }
 
     /// Every team collection's `TeamSync::flush(GIT_TIMEOUT)`, off the main thread. Only for a window
-    /// that closes: no team tells of a replaced history from here on.
+    /// that closes: no team tells of a replaced history or a left-out repository from here on.
     pub fn flush_teams(&mut self, cx: &mut Context<Self>) -> Task<()> {
         for team in self.collections.iter_mut().filter_map(|c| c.team.as_mut()) {
             team.closing = true;
@@ -3716,6 +3728,10 @@ impl Workspace {
         if replaced {
             team.told.clone_from(&status.replaced);
         }
+        let left_out = match team.closing {
+            true => Vec::new(),
+            false => status.left_out.clone(),
+        };
         team.status = status;
         let settled = !rewriting(&team.status.state);
         let ask = settled && std::mem::take(&mut team.ask_renames);
@@ -3740,6 +3756,14 @@ impl Workspace {
         if replaced {
             cx.emit(WorkspaceEvent::TeamReplaced {
                 root: root.to_path_buf(),
+            });
+        }
+        let mut folders = left_out;
+        folders.retain(|f| self.told_left_out.insert((root.to_path_buf(), f.clone())));
+        if !folders.is_empty() {
+            cx.emit(WorkspaceEvent::TeamLeftOut {
+                root: root.to_path_buf(),
+                folders,
             });
         }
         cx.notify();

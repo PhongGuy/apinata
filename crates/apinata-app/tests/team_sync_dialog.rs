@@ -844,7 +844,9 @@ fn staging_a_deletion_in_changes_wakes_a_held_sync(cx: &mut TestAppContext) {
             .expect("git is on")
             .detach();
     });
-    wait_for(cx, "in sync", |cx| lines(cx, &view) == ["In sync."]);
+    let left_out = apinata_core::own_repositories_text(&["renamed".to_owned()], true).unwrap();
+    let want = ["In sync.".to_owned(), left_out];
+    wait_for(cx, "in sync", |cx| lines(cx, &view) == want);
     assert!(!origin_has(&sb, &bare, "api/r.yml", "http://x/r"));
     assert!(col.path().join("renamed/r.yml").is_file());
 }
