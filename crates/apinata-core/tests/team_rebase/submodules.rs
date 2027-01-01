@@ -518,16 +518,17 @@ fn an_open_merge_keeps_the_teams_submodule() {
     assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[2]);
 }
 
-/// A rename stages the team's commit under a name that the branch never had.
+/// A rename stages the team's commit under a name that the branch never had. The folder was cloned
+/// at that commit, so only the old name tells that the person didn't add it.
 #[test]
 fn a_submodule_left_behind_and_renamed_keeps_the_teams_commit() {
     let sb = Sandbox::new();
     let (col, ids) = shared_submodule(&sb, "sub");
-    team_moves(&sb, "sub", &ids[2]);
+    team_moves(&sb, "sub", &ids[3]);
     pull_by_hand(&sb, 6000, &col);
     sb.git(&col, &["mv", "sub", "renamed"]);
     save(&sb, 5000, &col);
-    assert_eq!(rev(&sb, &col, "HEAD:renamed"), ids[2]);
+    assert_eq!(rev(&sb, &col, "HEAD:renamed"), ids[3]);
     assert_eq!(rev(&sb, &col.join("renamed"), "HEAD"), ids[1]);
 }
 
@@ -560,12 +561,13 @@ fn a_submodule_i_moved_and_renamed_is_committed_if_its_old_name_is_clear() {
     }
 }
 
-/// Its old name is in the index again, but as another submodule.
+/// Its old name is in the index again, but as another submodule at another commit. The folder was
+/// cloned at the team's commit, as above.
 #[test]
 fn a_renamed_submodule_keeps_the_teams_commit_when_another_takes_its_name() {
     let sb = Sandbox::new();
     let (col, ids) = shared_submodule(&sb, "sub");
-    team_moves(&sb, "sub", &ids[2]);
+    team_moves(&sb, "sub", &ids[3]);
     pull_by_hand(&sb, 6000, &col);
     sb.git(&col, &["mv", "sub", "old"]);
     let lib = sb.path().join("lib");
@@ -575,9 +577,11 @@ fn a_renamed_submodule_keeps_the_teams_commit_when_another_takes_its_name() {
         &col,
         &[&add[..], &[lib.to_str().unwrap(), "sub"]].concat(),
     );
+    checkout(&sb, 5400, &col.join("sub"), &ids[0]);
+    sb.git(&col, &["add", "sub"]);
     save(&sb, 5000, &col);
-    assert_eq!(rev(&sb, &col, "HEAD:old"), ids[2]);
-    assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[3]);
+    assert_eq!(rev(&sb, &col, "HEAD:old"), ids[3]);
+    assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[0]);
 }
 
 /// The index can have the team's commit at a name that the branch never had without a sign of how it

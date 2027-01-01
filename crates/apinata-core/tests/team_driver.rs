@@ -943,7 +943,8 @@ fn a_repository_of_its_own_is_named_and_sync_goes_on() {
 fn a_renamed_submodule_left_behind_is_named() {
     let sb = Sandbox::new();
     let (col, ids) = shared_submodule(&sb, "sub");
-    team_moves(&sb, "sub", &ids[2]);
+    // The folder was cloned at this commit, so only the old name tells whose it is.
+    team_moves(&sb, "sub", &ids[3]);
     sb.git_ago(6000, &col, &["pull", "-q", "--ff-only"]);
     sb.git(&col, &["mv", "sub", "renamed"]);
     let sync = start(config(&sb, &col, Role::Write).base_options(sb.options_ago(50)));
