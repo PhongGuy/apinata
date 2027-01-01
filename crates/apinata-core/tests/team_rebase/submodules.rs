@@ -166,6 +166,10 @@ fn git_prints_a_log_with_ids_and_seconds() {
 fn git_compares_many_trees_with_the_empty_one() {
     let sb = Sandbox::new();
     let (col, ids) = shared_submodule(&sb, "a [b]");
+    // As a pattern the submodule's name would match this one too.
+    write(&col, "a b", "x\n");
+    sb.git(&col, &["add", "a b"]);
+    sb.git(&col, &["commit", "-q", "--amend", "--no-edit"]);
     let empty = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
     let trees = [
         rev(&sb, &col, "HEAD^{tree}"),
