@@ -144,6 +144,9 @@ replaced, both can stop with exit code 3 and name
 [the command to go on](#when-a-team-replaces-its-history). A pull that would
 replace your own file stops with exit code 3: it names one that git ignores, and a
 new one counts as an uncommitted change. A switch stops too and names both kinds.
+An untracked folder that is a git repository of its own stops neither, unless files
+or a submodule would be put into it. Then nothing is changed, and the message says
+what to move. The same happens when files would replace a submodule you still have.
 If a switch can't write a file, for example because another program has it open, it
 says so and exits with 0. The next pull, commit or switch writes the file first and
 stops while that still fails. If a pull could not remove a file that your team
@@ -179,6 +182,14 @@ A folder or `--all` is refused with exit 3 while a file in it has a conflict fro
 git, and nothing is staged. Resolve the file, then name it to say so. In the app,
 Stage all in the Changes dialog stages the rest and says which files it left out;
 tick a file's box once it is resolved.
+
+A folder that is a git repository of its own, such as a submodule somebody
+removed, is left out by a folder or `--all`, and a note names it. Name the folder
+itself to add it, or better use `git submodule add`, so that others can fetch it.
+If such a folder holds the same content as a tracked file or submodule that is
+missing from its place, for example after you renamed a folder with a `.git` in
+it, a folder or `--all` that covers both is refused with exit 3. Nothing is staged
+then, and the message says what to do.
 
 ```sh
 apinata git commit -m "Fix the users URL" users/get-user.yml
@@ -3787,7 +3798,7 @@ Environments:
 Git:
 
 - `git_status` and `git_diff`: the changed files, and one file's changed sections and line diff since the last commit.
-- `git_commit`: commit collection changes locally. A folder is refused while a file in it has a conflict.
+- `git_commit`: commit collection changes locally. A folder is refused while a file in it has a conflict, and a git repository of its own inside it is left out and named in `left_out`.
 - `git_branches`, `git_switch_branch`, `git_pull` and `git_push`: list and switch branches, and sync with the upstream.
 
 The agent can also work with branches and the remote. `git_branches` lists the
@@ -3795,7 +3806,9 @@ local branches and the remote branches as of the last fetch, and never fetches.
 `git_switch_branch` switches to a local branch, or to a remote one as
 `<remote>/<name>`, and is refused while a tracked file has uncommitted changes.
 Untracked files are carried over, unless the branch holds one of them; then the
-switch is refused with the files named. `git_pull`
+switch is refused with the files named. A switch or pull that would put files or a
+submodule into a folder that is a git repository of its own is refused too, and
+changes nothing. `git_pull`
 fast-forwards the current branch to its upstream, and `git_push` pushes it to
 its existing upstream, never forced and never setting a new upstream. Both stop
 when the team replaced the history of the branch. `left` in the answer of

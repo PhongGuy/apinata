@@ -202,6 +202,7 @@ async fn git_commit_is_listed_as_a_local_write_that_is_not_destructive() {
     assert!(description.contains("local"), "{description}");
     assert!(description.contains("hooks"), "{description}");
     assert!(description.contains("has a conflict"), "{description}");
+    assert!(description.contains("`left_out`"), "{description}");
 }
 
 #[tokio::test]
@@ -519,4 +520,51 @@ async fn git_commit_names_a_file_the_team_removed_that_is_stuck() {
     server.ok("git_commit", args).await;
     assert!(!root.join("users").exists());
     assert_eq!(head_subject(&sb, root), "m");
+}
+
+#[tokio::test]
+async fn git_commit_names_a_repository_it_left_out() {
+    let sb = Sandbox::new();
+    let server = edited(&sb).await;
+    server.write("own/n.txt", "n\n");
+    let own = server.root().join("own");
+    sb.git(&own, &["init", "-q", "-b", "main"]);
+    sb.commit_all(&own, "own");
+    let text = "own is a git repository of its own, so it is not committed. Your copy stays here. \
+                To add it on purpose, use git submodule add.";
+    let args = json!({"message": "all", "paths": ["."]});
+    let got = server.ok("git_commit", args.clone()).await;
+    assert_eq!(got["left_out"], text);
+    let left = sb.git(server.root(), &["status", "--porcelain"]);
+    assert_eq!(left, "?? own/\n");
+    let err = server.err("git_commit", args).await;
+    assert!(err.contains("nothing") && err.ends_with(text), "{err}");
+    server.write("later.yml", "info:\n  name: later\n");
+    let args = json!({"message": "later", "paths": ["later.yml"]});
+    let got = server.ok("git_commit", args).await;
+    assert_eq!(got.get("left_out"), None);
+}
+
+#[tokio::test]
+async fn git_commit_stops_when_a_repository_holds_a_missing_file() {
+    let sb = Sandbox::new();
+    let server = edited(&sb).await;
+    let root = server.root();
+    sb.commit_all(root, "edit");
+    std::fs::rename(root.join("users"), root.join("renamed")).unwrap();
+    sb.git(&root.join("renamed"), &["init", "-q", "-b", "main"]);
+    server.write("fresh.yml", "info:\n  name: fresh\n");
+    let index = sb.git(root, &["ls-files", "-s"]);
+    let args = json!({"message": "all", "paths": ["."]});
+    let err = server.err("git_commit", args).await;
+    assert_eq!(
+        err,
+        "Nothing was staged: users/get.yml is missing from its place, and the same file is in \
+         renamed, which is a git repository of its own and is left out. Going on would stage only \
+         that it is gone. If you renamed the folder, rename it back, or move renamed/.git to a \
+         folder outside your collection's git repository. If the file should go, stage it by its \
+         own name."
+    );
+    assert_eq!(sb.git(root, &["ls-files", "-s"]), index);
+    assert_eq!(head_subject(&sb, root), "edit");
 }

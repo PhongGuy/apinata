@@ -2165,9 +2165,10 @@ impl ApinataServer {
                        already staged. Refused when `paths` is given and other files are \
                        already staged. A folder is refused while a file in it has a conflict; \
                        name the file itself once it is resolved, beside the folder if the rest \
-                       should go in too. The repository's git hooks run, and a hook failure is \
-                       returned as the error. Returns the new commit's `short_id` and \
-                       `subject`.",
+                       should go in too. A folder that is a git repository of its own is left \
+                       out and named in `left_out`; its exact path adds it. The repository's \
+                       git hooks run, and a hook failure is returned as the error. Returns \
+                       the new commit's `short_id` and `subject`.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn git_commit(

@@ -11,8 +11,8 @@ use apinata_core::{
     GitState, PullRange, RemoteHost, RenameStatus, SecretRename, SecretStore, StageState,
     SwitchError, SyncDirection, SyncError, TargetState, Upstream, advised, branches,
     collection_status_with, commit, conflict_refusal, conflicts_under, failure_advice,
-    file_diff_with, proxy_host, pull, push, remote_host, settle_move, stage, switch_branch,
-    sync_targets,
+    file_diff_with, own_repositories_text, proxy_host, pull, push, remote_host, settle_move, stage,
+    switch_branch, sync_targets,
 };
 use schemars::JsonSchema;
 
@@ -111,6 +111,10 @@ pub(crate) struct CommitDoc {
     pub short_id: String,
     /// The first line of the message.
     pub subject: String,
+    /// Names folders that were left out because they are git repositories of their own, and says
+    /// how to add one; absent when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<String>,
 }
 
 /// Stage `args.paths` (when given) and commit what is staged. Refuses before staging when the
@@ -138,6 +142,7 @@ pub(crate) fn commit_paths(
         }
         _ => return Err(format!("{} is not in a git repository.", root.display())),
     };
+    let mut left_out = None;
     if let Some(paths) = &args.paths {
         if paths.is_empty() {
             return Err("paths must not be empty; omit it to commit what is staged".to_owned());
@@ -185,14 +190,22 @@ pub(crate) fn commit_paths(
         if let Some(why) = conflict_refusal(&open) {
             return Err(why);
         }
-        stage(root, &wanted, options).map_err(|e| e.to_string())?;
+        let staged = stage(root, &wanted, options).map_err(|e| e.to_string())?;
+        let folders = staged.repositories.iter();
+        let folders: Vec<String> = folders.map(|f| f.display().to_string()).collect();
+        left_out = own_repositories_text(&folders, false);
     }
     // A file staged between the status read and the commit would still be committed; the window
     // is narrow and the commit only ever holds collection files.
-    let done = commit(root, &args.message, options).map_err(|e| e.to_string())?;
+    // A folder left out can be why there is nothing to commit, so a failure names it too.
+    let done = commit(root, &args.message, options).map_err(|e| match &left_out {
+        Some(text) => format!("{e} {text}"),
+        None => e.to_string(),
+    })?;
     Ok(CommitDoc {
         short_id: done.short_id,
         subject: done.subject,
+        left_out,
     })
 }
 

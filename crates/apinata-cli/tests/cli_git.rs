@@ -892,3 +892,91 @@ fn commit_takes_a_resolved_file_by_its_own_name() {
         "?? col/fresh.yml\n"
     );
 }
+
+/// Makes `own/` in the collection a repository of its own.
+fn own_repository(sb: &Sandbox, col: &Path) {
+    write(col, "own/n.txt", "n\n");
+    sb.git(&col.join("own"), &["init", "-q", "-b", "main"]);
+    sb.commit_all(&col.join("own"), "own");
+}
+
+const OWN_NOTE: &str = "note: own is a git repository of its own, so it is not committed. Your \
+                        copy stays here. To add it on purpose, use git submodule add.\n";
+
+#[test]
+fn commit_all_leaves_a_repository_of_its_own_out_and_says_so() {
+    for json in [false, true] {
+        let sb = Sandbox::new();
+        let col = dirty(&sb);
+        own_repository(&sb, &col);
+        let mut cmd = cli(&sb, &col);
+        cmd.args(["git", "commit", "-m", "all", "--all"]);
+        if json {
+            cmd.arg("--json");
+        }
+        let out = cmd.assert().code(0);
+        assert_eq!(stderr(&out), OWN_NOTE);
+        assert_eq!(sb.git(&col, &["status", "--porcelain"]), "?? col/own/\n");
+    }
+}
+
+#[test]
+fn commit_all_with_nothing_but_a_repository_of_its_own_says_why() {
+    let sb = Sandbox::new();
+    let col = clean(&sb);
+    own_repository(&sb, &col);
+    let out = cli(&sb, &col)
+        .args(["git", "commit", "-m", "all", "--all"])
+        .assert()
+        .code(3);
+    let err = stderr(&out);
+    assert!(
+        err.starts_with(OWN_NOTE) && err.contains("nothing"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_repository_of_its_own_is_committed_by_its_name() {
+    let sb = Sandbox::new();
+    let col = clean(&sb);
+    own_repository(&sb, &col);
+    let out = cli(&sb, &col)
+        .args(["git", "commit", "-m", "own", "own"])
+        .assert()
+        .code(0);
+    assert_eq!(stderr(&out), "");
+    let at = sb.git(&col, &["ls-tree", "HEAD", "own"]);
+    assert!(at.starts_with("160000 commit "), "{at}");
+}
+
+#[test]
+fn commit_all_stops_when_a_repository_holds_a_missing_file() {
+    for json in [false, true] {
+        let sb = Sandbox::new();
+        let col = clean(&sb);
+        write(&col, "api/r.yml", GET);
+        sb.commit_all(&col, "api");
+        fs::rename(col.join("api"), col.join("renamed")).unwrap();
+        sb.git(&col.join("renamed"), &["init", "-q", "-b", "main"]);
+        write(&col, "fresh.yml", "info:\n  name: fresh\n");
+        let index = sb.git(&col, &["ls-files", "-s"]);
+        let mut cmd = cli(&sb, &col);
+        cmd.args(["git", "commit", "-m", "all", "--all"]);
+        if json {
+            cmd.arg("--json");
+        }
+        let out = cmd.assert().code(3);
+        assert_eq!(stdout(&out), "");
+        assert_eq!(
+            stderr(&out),
+            "error: Nothing was staged: col/api/r.yml is missing from its place, and the same \
+             file is in col/renamed, which is a git repository of its own and is left out. Going \
+             on would stage only that it is gone. If you renamed the folder, rename it back, or \
+             move col/renamed/.git to a folder outside your collection's git repository. If the \
+             file should go, stage it by its own name.\n"
+        );
+        assert_eq!(sb.git(&col, &["ls-files", "-s"]), index);
+        assert_eq!(head_subject(&sb, &col), "api");
+    }
+}
