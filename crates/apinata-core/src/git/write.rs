@@ -91,7 +91,7 @@ pub enum CommitError {
 /// as git runs them, their output returned in `Failed`. Refused with `EmptyMessage`,
 /// `Conflicted`, `StagedOutside`, `NothingStaged` or `NoIdentity` before git commits. A
 /// `Timeout` may still have produced the commit. A pull that was cut off is undone first,
-/// which clears what was staged.
+/// which unstages the files of that pull.
 pub fn commit(
     root: &Path,
     message: &str,

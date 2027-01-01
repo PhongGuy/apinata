@@ -97,14 +97,17 @@ pub enum PickerEvent {
     Switched {
         /// The branch name.
         branch: String,
+        /// Names files the switch could not remove or write here, and says what to do.
+        left: Option<String>,
     },
-    /// The branch has no collection at its root, so the collection was closed.
+    /// There is no collection at the root now, so the collection was closed.
     CollectionClosed {
         /// The branch name.
         branch: String,
         /// The notification text.
         message: String,
-        /// Whether the notification stays until it is closed: it names a file a pull left here.
+        /// Whether the notification stays until it is closed: it names a file that could not be
+        /// removed or written here.
         stays: bool,
     },
     /// A pull or push finished; what it did.
@@ -154,7 +157,8 @@ enum PullStep {
 
 // What a finished switch or pull announces once the collection has reloaded.
 enum Landing {
-    Switched(String),
+    // The branch name, and what the switch could not remove or write here.
+    Switched(String, Option<String>),
     // The notification text, and what the pull could not remove here.
     Synced(String, Option<String>),
 }
@@ -411,9 +415,7 @@ impl BranchPicker {
         match result {
             Ok(done) => {
                 let message = sync_text::pulled(&done);
-                if done.from == done.to
-                    || !self.workspace.read(cx).unsaved(Some(&root), cx).is_empty()
-                {
+                if done.from == done.to || self.workspace.read(cx).waiting(&root, cx).is_some() {
                     self.release(true, cx);
                     let stays = done.left.is_some();
                     cx.emit(PickerEvent::Synced { message, stays });
@@ -663,6 +665,7 @@ impl BranchPicker {
                 self.release(true, cx);
                 cx.emit(PickerEvent::Switched {
                     branch: done.branch,
+                    left: None,
                 });
                 return;
             }
@@ -695,14 +698,19 @@ impl BranchPicker {
                 // A dialog that stays open must show the new HEAD and any branch just made.
                 self.relist(cx);
                 self.workspace.update(cx, |w, cx| w.refresh_git(&root, cx));
-                if !self.workspace.read(cx).unsaved(Some(&root), cx).is_empty() {
-                    self.notice = Some(Notice::KeptOpen);
+                if self.workspace.read(cx).waiting(&root, cx).is_some() {
+                    self.notice = Some(match done.left {
+                        Some(left) => {
+                            Notice::Failed(format!("{}. {left}", Notice::KeptOpen.text()))
+                        }
+                        None => Notice::KeptOpen,
+                    });
                 } else if collection_survives(&root) {
-                    self.reload_then_land(Landing::Switched(name), cx);
+                    self.reload_then_land(Landing::Switched(name, done.left), cx);
                     return;
                 } else {
-                    let message = closed_message(&name);
-                    self.close_collection(name, message, None, cx);
+                    let message = closed_message(&name, done.left.is_some());
+                    self.close_collection(name, message, done.left, cx);
                     return;
                 }
             }
@@ -730,8 +738,7 @@ impl BranchPicker {
             return;
         };
         let left = match &landing {
-            Landing::Synced(_, left) => left.clone(),
-            Landing::Switched(_) => None,
+            Landing::Switched(_, left) | Landing::Synced(_, left) => left.clone(),
         };
         // The reload's snapshot has not arrived; finish when it does.
         let mut landing = Some(landing);
@@ -764,7 +771,7 @@ impl BranchPicker {
         self.reload_timer = None;
         self.release(false, cx);
         cx.emit(match landing {
-            Landing::Switched(branch) => PickerEvent::Switched { branch },
+            Landing::Switched(branch, left) => PickerEvent::Switched { branch, left },
             Landing::Synced(message, left) => PickerEvent::Synced {
                 message,
                 stays: left.is_some(),
@@ -788,8 +795,8 @@ impl BranchPicker {
         }
     }
 
-    // Closes the collection and says `message`, what a pull `left` here, then which held edits
-    // of gone files the close drops: those refuse no switch.
+    // Closes the collection and says `message`, what a pull or switch `left` here, then which held
+    // edits of gone files the close drops: those refuse no switch.
     fn close_collection(
         &mut self,
         branch: String,
@@ -863,8 +870,15 @@ fn short(id: &str) -> &str {
     id.get(..7).unwrap_or(id)
 }
 
-/// The notification shown when a switch closed the collection.
-pub fn closed_message(branch: &str) -> String {
+/// The notification shown when a switch to `branch` closed the collection. After one that left
+/// files behind, the branch may have a collection whose file could not be written yet.
+pub fn closed_message(branch: &str, left: bool) -> String {
+    if left {
+        return format!(
+            "Closed the collection: there is no opencollection.yml at its root now. If {branch} \
+             has one, open the collection again once the file can be written."
+        );
+    }
     format!("Closed the collection: branch {branch} has no collection at its root.")
 }
 

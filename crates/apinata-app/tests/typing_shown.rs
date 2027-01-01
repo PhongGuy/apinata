@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use apinata_app::auth_section::AuthMode;
 use apinata_app::branch_dialog;
+use apinata_app::branch_picker::{Activity, BranchPicker, Notice};
 use apinata_app::command::{Command, Target, TreeOp};
 use apinata_app::config_editor::{ConfigEditor, ConfigSection};
 use apinata_app::keymap::SaveActive;
@@ -334,6 +335,127 @@ fn no_box_takes_text_while_a_switch_runs(cx: &mut TestAppContext) {
         !s.ws.read_with(cx, |w, _| w.is_switching(&s.root))
     });
     assert!(running && typed.is_none(), "{running} {typed:?}");
+}
+
+/// A branch picker of its own, with no dialog in front of the boxes, and the branch `name`.
+fn picker_for(
+    cx: &mut TestAppContext,
+    s: &Started,
+    name: &str,
+) -> (Entity<BranchPicker>, apinata_core::Branch) {
+    let picker = cx.new(|cx| BranchPicker::new(s.ws.clone(), s.root.clone(), cx));
+    picker_idle(cx, &picker);
+    let branch = picker.read_with(cx, |p, _| {
+        let named = |b: &&apinata_core::Branch| b.upstream.as_ref().is_some_and(|u| u.name == name);
+        p.branches().iter().find(named).cloned()
+    });
+    (picker, branch.expect("listed"))
+}
+
+fn picker_idle(cx: &mut TestAppContext, picker: &Entity<BranchPicker>) {
+    wait_for(cx, "the picker to be idle", |cx| {
+        picker.read_with(cx, |p, _| p.activity() == Activity::Idle)
+    });
+}
+
+/// Asserts that nothing but the text in a box of the settings is unsaved.
+fn only_typing(cx: &mut TestAppContext, s: &Started) {
+    let unsaved = (s.ws).read_with(cx, |w, cx| w.unsaved(Some(&s.root), cx));
+    assert_eq!(unsaved.len(), 1);
+    assert_eq!(unsaved[0].targets, [Target::Collection]);
+    assert_eq!(unsaved[0].pending, 0, "no command on its way");
+    assert_eq!(waiting(cx, s, &Target::Collection), Some(Waiting::Typing));
+}
+
+// A reload on its way holds nothing up itself, and must not hide the text either.
+#[gpui_kit::test]
+fn text_in_a_box_alone_refuses_a_switch_and_a_pull(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let (_dir, s) = crate::branch_shell::app(cx, &sb, |_| {});
+    let head = sb.git(&s.root, &["rev-parse", "HEAD"]);
+    settings(cx, &s, ConfigSection::Contract);
+    type_source(cx, &s, "x.json");
+    let (picker, feature) = picker_for(cx, &s, "feature");
+    only_typing(cx, &s);
+    for reload in [false, true] {
+        for pull in [false, true] {
+            let what = format!("reload {reload}, pull {pull}");
+            if reload {
+                s.ws.update(cx, |w, cx| w.send(&s.root, Command::ReloadAll, cx));
+            }
+            picker.update(cx, |p, cx| match pull {
+                true => p.pull(cx),
+                false => p.switch(feature.clone(), cx),
+            });
+            let notice = picker.read_with(cx, |p, _| p.notice().cloned());
+            let Some(Notice::Waiting(text)) = notice else {
+                panic!("{what}: {notice:?}");
+            };
+            assert!(text.contains("text still being typed"), "{what}: {text}");
+            assert!(!s.ws.read_with(cx, |w, _| w.is_switching(&s.root)));
+            cx.run_until_parked();
+        }
+    }
+    assert_eq!(sb.git(&s.root, &["rev-parse", "HEAD"]), head, "not moved");
+    assert!(holding(cx, &s), "the text is still in its box");
+}
+
+/// Removes the collection's file on the branch `name` of the origin.
+fn drop_collection(sb: &Sandbox, name: &str) {
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["switch", "-q", name]);
+    sb.git(&seed, &["rm", "-q", "opencollection.yml"]);
+    sb.commit_all(&seed, "no collection");
+    sb.git(&seed, &["push", "-q", "origin", name]);
+}
+
+// The new files have no collection, which closes one that nothing holds open.
+#[gpui_kit::test]
+fn text_typed_while_a_switch_runs_keeps_the_collection_open(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let (_dir, s) = crate::branch_shell::app(cx, &sb, |sb| drop_collection(sb, "feature"));
+    let bin = latched_git(&sb);
+    let options = sb.options().env("PATH", path_with(&bin));
+    s.ws.update(cx, |w, cx| w.set_git(Some(options), cx));
+    settings(cx, &s, ConfigSection::Contract);
+    let (picker, feature) = picker_for(cx, &s, "feature");
+    picker.update(cx, |p, cx| p.switch(feature, cx));
+    wait_for(cx, "git to reach the checkout", |_| {
+        bin.join("reached").is_file()
+    });
+    type_source(cx, &s, "x.json");
+    only_typing(cx, &s);
+    release_git(&bin);
+    picker_idle(cx, &picker);
+    let notice = picker.read_with(cx, |p, _| p.notice().cloned());
+    assert_eq!(notice, Some(Notice::KeptOpen));
+    assert!(!s.ws.read_with(cx, |w, _| w.collections().is_empty()));
+    assert!(holding(cx, &s), "the text is still in its box");
+}
+
+// The held merge comes from the pull tests, which are built on Unix only.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn text_typed_while_a_pull_runs_keeps_the_collection_open(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let (_dir, s) = crate::branch_shell::app(cx, &sb, |_| {});
+    let bin = crate::git_sync::merge_latch(&sb);
+    let options = sb.options().env("PATH", path_with(&bin));
+    s.ws.update(cx, |w, cx| w.set_git(Some(options), cx));
+    drop_collection(&sb, "main");
+    settings(cx, &s, ConfigSection::Contract);
+    let (picker, _) = picker_for(cx, &s, "feature");
+    picker.update(cx, |p, cx| p.pull(cx));
+    wait_for(cx, "git to reach the merge", |_| {
+        bin.join("reached").is_file()
+    });
+    type_source(cx, &s, "x.json");
+    only_typing(cx, &s);
+    release_git(&bin);
+    picker_idle(cx, &picker);
+    assert!(!s.root.join("opencollection.yml").exists(), "pulled");
+    assert!(!s.ws.read_with(cx, |w, _| w.collections().is_empty()));
+    assert!(holding(cx, &s), "the text is still in its box");
 }
 
 /// Has an input method compose `text` in `input`, in place of what it composed before.

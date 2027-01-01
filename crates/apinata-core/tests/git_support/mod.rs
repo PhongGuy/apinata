@@ -273,3 +273,54 @@ pub fn assert_no_ambient_identity() {
         );
     }
 }
+
+/// Runs the calling test again in a child of its own, in which a write by the test's process fails
+/// past 64 KiB a file, as on a full disk, while git writes on. True when it did, and the caller then
+/// returns.
+#[cfg(unix)]
+pub fn rerun_on_a_full_disk() -> bool {
+    const INSIDE: &str = "APINATA_TEST_FULL_DISK";
+    if std::env::var_os(INSIDE).is_some() {
+        return false;
+    }
+    let sb = Sandbox::new();
+    let body = format!(
+        "#!/bin/sh\nulimit -S -f unlimited\nexec '{}' \"$@\"\n",
+        real_git().display()
+    );
+    let bin = sb.fake_git("unlimited", &body);
+    let name = std::thread::current().name().unwrap().to_owned();
+    // The limit counts blocks of 512 or 1024 bytes. Its signal would end the process, so it is off.
+    let out = Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -S -f 64; exec \"$@\"", "sh"])
+        .arg(std::env::current_exe().unwrap())
+        .args([name.as_str(), "--exact", "--test-threads=1"])
+        .env(INSIDE, "1")
+        .env("PATH", path_with(&bin))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    // `--exact` with a wrong name runs nothing and still succeeds.
+    assert!(
+        out.status.success() && said.contains("1 passed"),
+        "{name} on a full disk: {said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    true
+}
+
+/// [`write`] for a file that the limit of [`rerun_on_a_full_disk`] would cut.
+#[cfg(unix)]
+pub fn write_big(root: &Path, rel: &str, text: &str) {
+    use std::io::Write as _;
+    let mut sh = Command::new("sh")
+        .args(["-c", "ulimit -S -f unlimited; exec cat > \"$1\"", "sh"])
+        .arg(root.join(rel))
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = sh.stdin.take().unwrap();
+    input.write_all(text.as_bytes()).unwrap();
+    drop(input);
+    assert!(sh.wait().unwrap().success());
+}

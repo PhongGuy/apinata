@@ -6,6 +6,7 @@ use apinata_app::launch::{LaunchArgs, parse_args};
 use apinata_app::persist::Paths;
 use apinata_app::updates::Updates;
 use apinata_app::watch::set::notify_factory;
+use apinata_app::workspace::StartGit;
 use apinata_core::SystemTrash;
 use apinata_core::{GitOptions, KEYCHAIN_TIMEOUT, MemoryStore, SecretStore, open_keychain};
 use gpui_kit::AppContext;
@@ -75,6 +76,7 @@ fn main() {
                 };
                 notes.extend(arg_notes);
                 let started = cx.update(|cx| {
+                    cx.set_global(StartGit(GitOptions::new()));
                     start_with_trash(&paths, store, notes, Arc::new(SystemTrash::new()), cx)
                 });
                 let started = started.await;

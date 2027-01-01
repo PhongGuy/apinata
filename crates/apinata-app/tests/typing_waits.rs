@@ -2,7 +2,7 @@
 //! there: no save or edit comes of it.
 
 use crate::support;
-use crate::unsaved_state::a;
+use crate::unsaved_state::{a, hold_back};
 
 use std::collections::HashSet;
 
@@ -69,6 +69,16 @@ fn typing_is_unsaved_work_and_the_last_reason_of_all(cx: &mut TestAppContext) {
     assert_eq!(first, Some((Waiting::Edits, b, "b".to_owned())));
     set(cx, &ws, &root, &[]);
     assert_eq!(ws_snap(cx, &ws, &root).waiting(&a()), None);
+}
+
+// Held edits need an answer of their own, so they are named before text that Enter would send.
+#[gpui_kit::test]
+fn held_back_edits_outrank_typing_in_an_earlier_request(cx: &mut TestAppContext) {
+    let (_col, _state, ws, root) = typing(cx, &[a()]);
+    hold_back(cx, &ws, &root, "b.yml");
+    let first = ws.read_with(cx, |w, cx| w.waiting(&root, cx));
+    let (why, target, _) = first.expect("something waits");
+    assert_eq!((why, target), (Waiting::Held, Target::Request(ip("b.yml"))));
 }
 
 #[gpui_kit::test]

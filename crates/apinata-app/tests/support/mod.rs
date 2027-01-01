@@ -793,7 +793,17 @@ const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 pub fn wait_for(
     cx: &mut gpui_kit::TestAppContext,
     what: &str,
+    done: impl FnMut(&mut gpui_kit::TestAppContext) -> bool,
+) {
+    wait_or_say(cx, done, |_| what.to_owned());
+}
+
+// Waits like `wait_for`, but asks `what` only once the wait has failed, so the message can tell
+// the state the app was stuck in.
+fn wait_or_say(
+    cx: &mut gpui_kit::TestAppContext,
     mut done: impl FnMut(&mut gpui_kit::TestAppContext) -> bool,
+    what: impl FnOnce(&mut gpui_kit::TestAppContext) -> String,
 ) {
     let start = std::time::Instant::now();
     loop {
@@ -801,9 +811,35 @@ pub fn wait_for(
         if done(cx) {
             return;
         }
-        assert!(start.elapsed() < WAIT_LIMIT, "timed out waiting for {what}");
+        if start.elapsed() >= WAIT_LIMIT {
+            panic!("timed out waiting for {}", what(cx));
+        }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+}
+
+/// Waits until `win` shows no dialog; a failure tells what the branch picker was doing and the
+/// notice it showed.
+pub fn wait_for_branch_dialog_to_close(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+) {
+    use gpui_kit::AppContext as _;
+    use gpui_kit::component::WindowExt as _;
+    let closed = |cx: &mut gpui_kit::TestAppContext| {
+        !cx.update_window(win, |_, w, cx| w.has_active_dialog(cx))
+            .unwrap()
+    };
+    wait_or_say(cx, closed, |cx| {
+        let picker = cx.update(|cx| apinata_app::branch_dialog::current(cx));
+        let state = match picker {
+            Some(p) => p.read_with(cx, |p, _| {
+                format!("activity {:?}, notice {:?}", p.activity(), p.notice())
+            }),
+            None => "no branch picker is open".to_owned(),
+        };
+        format!("the dialog to close: {state}")
+    });
 }
 
 /// Four debounce windows: whatever the watcher was going to deliver has been applied.
@@ -2438,14 +2474,14 @@ pub fn sleeper_pid(bin: &std::path::Path) -> u32 {
         .unwrap()
 }
 
-/// A git whose `switch` and `checkout` block until the file `release` appears in the returned
+/// A git whose `switch` blocks until the file `release` appears in the returned
 /// directory, so a test holds a switch open and ends it by calling `release_git`; `reached`
 /// appears once git is waiting.
 pub fn latched_git(sb: &crate::git_support::Sandbox) -> std::path::PathBuf {
     const BODY: &str = r#"#!/bin/sh
 dir=${0%/*}
 case "$*" in
-*switch*|*checkout*)
+*" switch "*)
   : > "$dir/reached"
   while [ ! -e "$dir/release" ]; do sleep 0.02; done ;;
 esac

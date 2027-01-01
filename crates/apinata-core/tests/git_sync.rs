@@ -83,6 +83,21 @@ fn no_upstream(r: Result<apinata_core::Pulled, SyncError>) -> (String, Option<St
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_required_filter_in_the_repository_does_not_stop_a_pull() {
+    let sb = Sandbox::new();
+    let root = cloned(&sb);
+    advance(&sb, "c.txt");
+    crate::git_switch_stuck::own_filter(&sb, &root, "c.txt");
+    pull(&root, &CancelFlag::new(), &sb.options()).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("c.txt")).unwrap(),
+        "SM:c.txt\n"
+    );
+    assert!(clean(&sb, &root));
+}
+
 #[test]
 fn pull_fast_forwards_to_the_upstream_with_full_ids() {
     let sb = Sandbox::new();

@@ -152,13 +152,19 @@ fn no_text_uses_a_double_dash_an_emoji_or_another_client_name() {
         message: message.into(),
     });
     // What is wrong and how to get out, then what holds right after a pull and what holds later.
-    let ends = [
-        "Everything else is up to date.",
-        "Commits, pulls and switches wait until it is gone.",
+    let told = [
+        (
+            "was deleted or renamed by your team but",
+            "Everything else is up to date.",
+        ),
+        (
+            "is not in the version you have checked out, but the old file",
+            "Commits, pulls and switches wait until it is gone.",
+        ),
     ];
-    let stuck = ends.map(|end| Block::NotRemoved {
+    let stuck = told.map(|(start, end)| Block::NotRemoved {
         message: format!(
-            "a.yml was deleted or renamed by your team but could not be removed here: \
+            "a.yml {start} could not be removed here: \
              Permission denied (os error 13). Close programs that use it or delete it \
              yourself, then try again. {end}"
         ),
@@ -713,7 +719,7 @@ fn a_file_that_could_not_be_removed_shows_its_own_text() {
     };
     assert_eq!(
         problem_toast("api", &block),
-        "Sync of api stopped: a file your team deleted could not be removed here."
+        "Sync of api stopped: an old file could not be removed here."
     );
     let status = TeamStatus::new(TeamState::Blocked(block), 0, vec![]);
     assert_eq!(
@@ -725,6 +731,29 @@ fn a_file_that_could_not_be_removed_shows_its_own_text() {
         (
             SyncKind::Problem,
             "problem: a file could not be removed".to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_switch_that_waits_shows_its_own_text() {
+    let block = Block::NotWritten {
+        message: "The last branch switch is done, but a.yml waits.".into(),
+    };
+    assert_eq!(
+        problem_toast("api", &block),
+        "Sync of api stopped: a branch switch is not finished here."
+    );
+    let status = TeamStatus::new(TeamState::Blocked(block), 0, vec![]);
+    assert_eq!(
+        problem_lines(&status, 0, 0),
+        ["The last branch switch is done, but a.yml waits."]
+    );
+    assert_eq!(
+        sync_status(&status, false, 0, 0),
+        (
+            SyncKind::Problem,
+            "problem: a branch switch is not finished".to_owned()
         )
     );
 }

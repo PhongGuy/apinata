@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use apinata_core::{EnvOverlay, RuntimeVars, SecretStore};
+use apinata_core::{EnvOverlay, GitOptions, RuntimeVars, SecretStore};
 use async_channel::Sender;
 use gpui_kit::{App, AppContext, Context, Entity, Task};
 
@@ -33,6 +33,13 @@ const IMPORTED_FIELDS: [Field; 7] = [
     Field::Settings,
 ];
 
+// A command sent to the actor that no snapshot has acknowledged yet.
+struct Unacked {
+    id: u64,
+    // Whether it may carry the user's own work.
+    work: bool,
+}
+
 /// One open collection as the UI sees it.
 pub struct CollectionModel {
     sender: Sender<Envelope>,
@@ -43,6 +50,8 @@ pub struct CollectionModel {
     legacy: bool,
     /// The open failed because the root is an empty folder.
     empty_folder: bool,
+    /// The open failed because a branch switch still has to write the collection's file.
+    unwritten: bool,
     /// A panic stopped the actor.
     stopped: bool,
     received: u64,
@@ -50,7 +59,7 @@ pub struct CollectionModel {
     /// Ids of sent commands other than `Plan`, `WsPrepare`, `SioPrepare`, `McpPrepare`,
     /// `GrpcPrepare`, `SecretValues`, `Search`, `RevealSecret` and the orphan commands that no
     /// snapshot has acknowledged yet.
-    unacked: VecDeque<u64>,
+    unacked: VecDeque<Unacked>,
     /// The last command id that wrote each field, while above `acked`.
     fields: HashMap<(Target, Field), u64>,
     /// The targets whose boxes hold text now.
@@ -79,6 +88,19 @@ impl CollectionModel {
         faults: Faults,
         cx: &mut App,
     ) -> Entity<Self> {
+        Self::open_with_git(root, store, None, faults, cx)
+    }
+
+    /// `open_with_faults`, where git runs with `git` to finish a branch switch that could not
+    /// write the collection's own file.
+    #[doc(hidden)]
+    pub fn open_with_git(
+        root: PathBuf,
+        store: Arc<dyn SecretStore>,
+        git: Option<GitOptions>,
+        faults: Faults,
+        cx: &mut App,
+    ) -> Entity<Self> {
         cx.new(|cx: &mut Context<Self>| {
             let (sender, commands) = async_channel::unbounded();
             let (updates, inbox) = async_channel::unbounded();
@@ -96,6 +118,7 @@ impl CollectionModel {
                 env_overlay.clone(),
                 tokens,
                 network_ack,
+                git,
             ));
             // Take every update that has queued in one entity update, so a backlog costs one
             // notify; applying them in order keeps every notice and ends on the newest snapshot.
@@ -121,6 +144,7 @@ impl CollectionModel {
                 open_error: None,
                 legacy: false,
                 empty_folder: false,
+                unwritten: false,
                 stopped: false,
                 received: 0,
                 notices: Vec::new(),
@@ -190,6 +214,7 @@ impl CollectionModel {
                 | Command::ContractRetry
                 | Command::ContractAnswerRemoved(_)
         );
+        let work = !command.only_reads();
         let fields = match &command {
             Command::Edit { target, edit } => vec![(target.clone(), edit.field())],
             Command::ApplyImport { item, .. } => IMPORTED_FIELDS
@@ -225,7 +250,7 @@ impl CollectionModel {
             return id;
         }
         if counted {
-            self.unacked.push_back(id);
+            self.unacked.push_back(Unacked { id, work });
         }
         for key in fields {
             self.fields.insert(key, id);
@@ -251,6 +276,11 @@ impl CollectionModel {
     /// Whether the open failed because the root is an empty folder a collection could fill.
     pub fn is_empty_folder(&self) -> bool {
         self.empty_folder
+    }
+
+    /// Whether the open failed because a branch switch still has to write the collection's file.
+    pub fn is_unwritten(&self) -> bool {
+        self.unwritten
     }
 
     /// Whether a panic stopped the actor.
@@ -295,6 +325,12 @@ impl CollectionModel {
         self.unacked.len() as u64
     }
 
+    /// How many of the [`pending`](Self::pending) commands may carry the user's own work: all
+    /// but the reloads and questions of [`Command::only_reads`].
+    pub fn pending_work(&self) -> u64 {
+        self.unacked.iter().filter(|sent| sent.work).count() as u64
+    }
+
     /// How many snapshots have arrived, the opening one included.
     pub fn snapshots_received(&self) -> u64 {
         self.received
@@ -328,7 +364,7 @@ impl CollectionModel {
                 self.received += 1;
                 self.notices.extend(s.notices.iter().cloned());
                 let acked = s.acked;
-                while self.unacked.front().is_some_and(|&id| id <= acked) {
+                while self.unacked.front().is_some_and(|sent| sent.id <= acked) {
                     self.unacked.pop_front();
                 }
                 self.fields.retain(|_, &mut id| id > acked);
@@ -344,6 +380,10 @@ impl CollectionModel {
             }
             Update::EmptyFolder(e) => {
                 self.empty_folder = true;
+                self.refuse(e);
+            }
+            Update::Unwritten(e) => {
+                self.unwritten = true;
                 self.refuse(e);
             }
             Update::Stopped => {

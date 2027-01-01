@@ -487,6 +487,11 @@ enum Ask {
     Refresh,
 }
 
+/// Git for the collections that open before [`Workspace::set_git`].
+pub struct StartGit(pub GitOptions);
+
+impl gpui_kit::Global for StartGit {}
+
 /// Watcher requests held back while a team pull rewrites the tree, so a half-merged file never
 /// reaches the snapshot; an empty one still owes a git refresh.
 #[derive(Default)]
@@ -1177,9 +1182,12 @@ impl Workspace {
         if self.entry(&root).is_some() {
             return;
         }
-        let model = CollectionModel::open_with_faults(
+        let at_start = || cx.try_global::<StartGit>().map(|git| git.0.clone());
+        let git = self.git_options.clone().or_else(at_start);
+        let model = CollectionModel::open_with_git(
             root.clone(),
             Arc::clone(&self.store),
+            git,
             self.open_faults.clone(),
             cx,
         );
@@ -2268,9 +2276,14 @@ impl Workspace {
     /// What keeps the collection at `root` from being switched or pulled, with the item and its
     /// name. A changed document or a command not applied yet comes first and text still being
     /// typed last, but a draft with a held secret counts as `Secret`, and one its store keeps
-    /// waits for its typed text alone. A command alone names the collection.
+    /// waits for its typed text alone. A command alone names the collection. A reload or a
+    /// question not answered yet holds no work and keeps nothing waiting.
     pub fn waiting(&self, root: &Path, cx: &App) -> Option<(Waiting, Target, String)> {
         let unsaved = self.unsaved(Some(root), cx).pop()?;
+        let pending = self.entry(root)?.model.read(cx).pending_work();
+        if unsaved.targets.is_empty() && pending == 0 {
+            return None;
+        }
         let snapshot = self.snapshot(root, cx);
         // A draft always reads as changed, so what else it waits for has to be looked for first.
         let why = |target: &Target| {
@@ -2288,7 +2301,7 @@ impl Workspace {
         let (why, target) = (unsaved.targets.into_iter())
             .filter_map(|t| Some((why(&t)?, t)))
             .min_by_key(|(why, _)| (*why != Waiting::Edits, *why == Waiting::Typing))
-            .filter(|(why, _)| *why == Waiting::Edits || unsaved.pending == 0)
+            .filter(|(why, _)| *why == Waiting::Edits || pending == 0)
             .unwrap_or((Waiting::Edits, Target::Collection));
         let name = target_name(&unsaved.root, snapshot.as_deref(), &target);
         Some((why, target, name))
@@ -3626,10 +3639,14 @@ impl Workspace {
     }
 
     // A watched change starts the team loop's debounce toward a commit, and re-checks the
-    // clashes, since a local delete's file may have come or gone.
-    fn team_changed(&mut self, root: &Path, cx: &mut Context<Self>) {
+    // clashes, since a local delete's file may have come or gone. `paths` is `None` when events
+    // were lost.
+    fn team_changed(&mut self, root: &Path, paths: Option<Vec<PathBuf>>, cx: &mut Context<Self>) {
         if let Some(team) = self.entry(root).and_then(|e| e.team.as_ref()) {
-            team.sync.changed();
+            match paths {
+                Some(paths) => team.sync.changed_at(paths),
+                None => team.sync.changed(),
+            }
         }
         if self.refresh_clashes(root) {
             cx.emit(WorkspaceEvent::TeamStatus {
@@ -3642,14 +3659,15 @@ impl Workspace {
     // Replays the watcher requests held during a pull against the tree it left.
     fn release(&mut self, root: &Path, held: HeldReload, cx: &mut Context<Self>) {
         let changed = held.all || !held.paths.is_empty();
+        let paths: Vec<PathBuf> = held.paths.into_iter().collect();
         if held.all {
             self.send(root, Command::ReloadAll, cx);
-        } else if !held.paths.is_empty() {
-            self.send(root, Command::Reload(held.paths.into_iter().collect()), cx);
+        } else if changed {
+            self.send(root, Command::Reload(paths.clone()), cx);
         }
         self.refresh_git(root, cx);
         if changed {
-            self.team_changed(root, cx);
+            self.team_changed(root, (!held.all).then_some(paths), cx);
         }
     }
 
@@ -4353,7 +4371,10 @@ impl Workspace {
             self.restores.retain(|(r, _), _| r != root);
             let tabs = &self.tabs;
             self.kept_views.retain(|t, _| tabs.get(*t).is_some());
-            self.forget_open(root, cx);
+            // What only waits for its file is still the person's open collection.
+            if !model.read(cx).is_unwritten() {
+                self.forget_open(root, cx);
+            }
             let root = root.to_path_buf();
             let model = model.read(cx);
             let event = if model.is_legacy() {
@@ -4509,9 +4530,9 @@ impl Workspace {
         }
         match msg {
             WatchMsg::Paths(paths) => {
-                self.send(root, Command::Reload(paths), cx);
+                self.send(root, Command::Reload(paths.clone()), cx);
                 self.refresh_git(root, cx);
-                self.team_changed(root, cx);
+                self.team_changed(root, Some(paths), cx);
             }
             WatchMsg::Git => {
                 self.refresh_git(root, cx);
@@ -4526,7 +4547,7 @@ impl Workspace {
             WatchMsg::Rescan => {
                 self.send(root, Command::ReloadAll, cx);
                 self.refresh_git(root, cx);
-                self.team_changed(root, cx);
+                self.team_changed(root, None, cx);
             }
             WatchMsg::Failed(message) => {
                 let Some(entry) = self.collections.iter_mut().find(|c| c.root == root) else {
@@ -6030,15 +6051,16 @@ fn carry_clashes(
 
 // Whether `next` is the block `last` already announced. A commit hook's output may change on
 // every retry (a timestamp, a counter), so any two hook refusals are one problem, and so are two
-// holds, two files in the way or two that could not be removed, since files are resolved one by
-// one; the other blocks compare whole, since a secret refusal's findings are parsed fields, not
-// raw output.
+// holds, two files in the way, two that could not be removed or two switches that wait, since
+// files are resolved one by one; the other blocks compare whole, since a secret refusal's findings
+// are parsed fields, not raw output.
 fn same_problem(last: &Block, next: &Block) -> bool {
     match (last, next) {
         (Block::Hook { .. }, Block::Hook { .. })
         | (Block::Held { .. }, Block::Held { .. })
         | (Block::InTheWay { .. }, Block::InTheWay { .. })
-        | (Block::NotRemoved { .. }, Block::NotRemoved { .. }) => true,
+        | (Block::NotRemoved { .. }, Block::NotRemoved { .. })
+        | (Block::NotWritten { .. }, Block::NotWritten { .. }) => true,
         _ => last == next,
     }
 }

@@ -44,6 +44,11 @@ impl Bed {
         self.dir.path()
     }
 
+    /// The same repository after its folder was moved to `root`.
+    pub(super) fn moved_to(self, root: PathBuf) -> Bed {
+        Bed { root, ..self }
+    }
+
     /// Git in the repository; it must succeed. Returns its stdout.
     pub(super) fn git(&self, args: &[&str]) -> String {
         let mut cmd = Command::new("git");

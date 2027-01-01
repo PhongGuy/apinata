@@ -98,8 +98,8 @@ pub enum SyncError {
         /// The lock file, such as `.git/index.lock`.
         lock: PathBuf,
     },
-    /// A pull before this one is done, but a file that the team deleted or renamed could not be
-    /// removed here; nothing was changed.
+    /// A pull or a branch switch before this pull is done, but an old file could not be removed
+    /// here; nothing was changed.
     #[error("{}", not_removed_text(path, why))]
     NotRemoved {
         /// The file, relative to the repository's top folder.

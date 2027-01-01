@@ -190,7 +190,7 @@ fn a_write_call_carries_literal_pathspecs_and_the_same_environment() {
     };
     let moved = prefixed(&[
         "for-each-ref",
-        "--format=%(refname) %(objectname) %(parent)",
+        "--format=%(refname) %(objectname) %(parent)%09%(contents:subject)",
         "refs/worktree/apinata-left",
         "refs/worktree/apinata-move",
         "END",
