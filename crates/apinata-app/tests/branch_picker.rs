@@ -1425,6 +1425,8 @@ fn an_edit_not_applied_yet_refuses_a_switch(cx: &mut TestAppContext) {
     assert!(r.events.borrow().is_empty());
 }
 
+// The held merge comes from the pull tests, which are built on Unix only.
+#[cfg(unix)]
 #[gpui_kit::test]
 fn a_reload_still_running_neither_refuses_a_pull_nor_keeps_its_old_tabs(cx: &mut TestAppContext) {
     let (r, bin) = slow_reload_rig(cx, crate::git_sync::merge_latch);
