@@ -203,7 +203,7 @@ fn switching_updates_the_label_without_a_notice(cx: &mut TestAppContext) {
     let (_dir, s) = app(cx, &sb, |_| {});
     open_picker(cx, &s);
     click_row(cx, &s, "feature");
-    wait_for(cx, "the dialog to close", |cx| !dialog_open(cx, &s));
+    wait_for_branch_dialog_to_close(cx, s.win);
     assert_eq!(label(cx, &s).as_deref(), Some("feature"));
     assert_eq!(toasts(cx, &s), 0);
 }
@@ -215,7 +215,7 @@ fn a_branch_tracking_another_upstream_switches_with_one_notice(cx: &mut TestAppC
     sb.git(dir.path(), &["branch", "--track", "feature", "origin/main"]);
     open_picker(cx, &s);
     click_row(cx, &s, "origin/feature");
-    wait_for(cx, "the dialog to close", |cx| !dialog_open(cx, &s));
+    wait_for_branch_dialog_to_close(cx, s.win);
     assert_eq!(label(cx, &s).as_deref(), Some("feature"));
     assert_eq!(toasts(cx, &s), 1);
 }
@@ -302,7 +302,7 @@ fn a_slow_switch_updates_the_label_when_it_ends(cx: &mut TestAppContext) {
     start_held_switch(cx, &s, &bin);
     assert_eq!(label(cx, &s).as_deref(), Some("main"));
     release_git(&bin);
-    wait_for(cx, "the dialog to close", |cx| !dialog_open(cx, &s));
+    wait_for_branch_dialog_to_close(cx, s.win);
     assert_eq!(label(cx, &s).as_deref(), Some("feature"));
 }
 
@@ -348,7 +348,7 @@ fn a_switch_that_exits_non_zero_after_moving_head_counts_as_switched(cx: &mut Te
     let (_dir, s, bin) = latched_app(cx, &sb, 1);
     start_held_switch(cx, &s, &bin);
     release_git(&bin);
-    wait_for(cx, "the dialog to close", |cx| !dialog_open(cx, &s));
+    wait_for_branch_dialog_to_close(cx, s.win);
     assert_eq!(label(cx, &s).as_deref(), Some("feature"));
     assert_eq!(toasts(cx, &s), 0);
 }
@@ -408,7 +408,7 @@ fn picking_a_local_only_branch_updates_the_label_without_a_notice(cx: &mut TestA
     sb.git(dir.path(), &["branch", "topic", "main"]);
     open_picker(cx, &s);
     click_row(cx, &s, "topic");
-    wait_for(cx, "the dialog to close", |cx| !dialog_open(cx, &s));
+    wait_for_branch_dialog_to_close(cx, s.win);
     assert_eq!(label(cx, &s).as_deref(), Some("topic"));
     assert_eq!(toasts(cx, &s), 0);
 }
@@ -590,7 +590,7 @@ fn the_notice_about_an_old_file_stays(cx: &mut TestAppContext) {
     let _guard = ModeGuard::set(dir.path().join("ro"), 0o555);
     open_picker(cx, &s);
     click_row(cx, &s, "feature");
-    wait_for(cx, "the dialog to close", |cx| !dialog_open(cx, &s));
+    wait_for_branch_dialog_to_close(cx, s.win);
     assert_eq!(toasts(cx, &s), 1);
     for _ in 0..3 {
         cx.executor()
@@ -634,7 +634,7 @@ fn a_file_written_after_the_switch_reaches_its_open_tab(cx: &mut TestAppContext)
     let guard = ModeGuard::set(dir.path().join("ro"), 0o555);
     open_picker(cx, &s);
     click_row(cx, &s, "feature");
-    wait_for(cx, "the dialog to close", |cx| !dialog_open(cx, &s));
+    wait_for_branch_dialog_to_close(cx, s.win);
     assert_eq!(url(cx).as_deref(), Some("http://main/"));
     let edit = Command::Edit {
         target: Target::Collection,
