@@ -199,7 +199,7 @@ pub(crate) fn commit_paths(
     // is narrow and the commit only ever holds collection files.
     // A folder left out can be why there is nothing to commit, so a failure names it too.
     let done = commit(root, &args.message, options).map_err(|e| match &left_out {
-        Some(text) => format!("{e} {text}"),
+        Some(text) => format!("{e}\n{text}"),
         None => e.to_string(),
     })?;
     Ok(CommitDoc {

@@ -206,6 +206,21 @@ async fn git_commit_is_listed_as_a_local_write_that_is_not_destructive() {
 }
 
 #[tokio::test]
+async fn git_pull_and_switch_say_that_a_repository_in_the_way_stops_them() {
+    let sb = Sandbox::new();
+    let server = serve(&sb, &[("opencollection.yml", ROOT)]).await;
+    let tools = server.tools().await;
+    for name in ["git_pull", "git_switch_branch"] {
+        let tool = tools.iter().find(|t| t.name == name).expect(name);
+        let description = tool.description.as_deref().unwrap_or_default();
+        assert!(
+            description.contains("git repository of its own"),
+            "{name}: {description}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn git_commit_stages_a_path_and_commits_it() {
     let sb = Sandbox::new();
     let server = edited(&sb).await;
@@ -538,7 +553,7 @@ async fn git_commit_names_a_repository_it_left_out() {
     let left = sb.git(server.root(), &["status", "--porcelain"]);
     assert_eq!(left, "?? own/\n");
     let err = server.err("git_commit", args).await;
-    assert!(err.contains("nothing") && err.ends_with(text), "{err}");
+    assert_eq!(err, format!("nothing in the collection is staged\n{text}"));
     server.write("later.yml", "info:\n  name: later\n");
     let args = json!({"message": "later", "paths": ["later.yml"]});
     let got = server.ok("git_commit", args).await;
@@ -567,4 +582,25 @@ async fn git_commit_stops_when_a_repository_holds_a_missing_file() {
     );
     assert_eq!(sb.git(root, &["ls-files", "-s"]), index);
     assert_eq!(head_subject(&sb, root), "edit");
+}
+
+#[tokio::test]
+async fn git_commit_names_every_repository_it_left_out() {
+    let sb = Sandbox::new();
+    let server = edited(&sb).await;
+    for name in ["users/two", "own"] {
+        server.write(&format!("{name}/n.txt"), "n\n");
+        let own = server.root().join(name);
+        sb.git(&own, &["init", "-q", "-b", "main"]);
+        sb.commit_all(&own, "own");
+    }
+    let args = json!({"message": "all", "paths": ["."]});
+    let got = server.ok("git_commit", args).await;
+    assert_eq!(
+        got["left_out"],
+        "own, users/two are git repositories of their own, so they are not committed. Your copies \
+         stay here. To add one on purpose, use git submodule add."
+    );
+    let left = sb.git(server.root(), &["status", "--porcelain"]);
+    assert_eq!(left, "?? own/\n?? users/two/\n");
 }

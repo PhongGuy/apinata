@@ -895,9 +895,13 @@ fn commit_takes_a_resolved_file_by_its_own_name() {
 
 /// Makes `own/` in the collection a repository of its own.
 fn own_repository(sb: &Sandbox, col: &Path) {
-    write(col, "own/n.txt", "n\n");
-    sb.git(&col.join("own"), &["init", "-q", "-b", "main"]);
-    sb.commit_all(&col.join("own"), "own");
+    repository_at(sb, col, "own");
+}
+
+fn repository_at(sb: &Sandbox, col: &Path, name: &str) {
+    write(col, &format!("{name}/n.txt"), "n\n");
+    sb.git(&col.join(name), &["init", "-q", "-b", "main"]);
+    sb.commit_all(&col.join(name), "own");
 }
 
 const OWN_NOTE: &str = "note: own is a git repository of its own, so it is not committed. Your \
@@ -916,6 +920,13 @@ fn commit_all_leaves_a_repository_of_its_own_out_and_says_so() {
         }
         let out = cmd.assert().code(0);
         assert_eq!(stderr(&out), OWN_NOTE);
+        let id = sb.short_head(&col);
+        if json {
+            let value: Value = serde_json::from_str(&stdout(&out)).unwrap();
+            assert_eq!(value, json!({"short_id": id, "subject": "all"}));
+        } else {
+            assert_eq!(stdout(&out), format!("{id} all\n"));
+        }
         assert_eq!(sb.git(&col, &["status", "--porcelain"]), "?? col/own/\n");
     }
 }
@@ -979,4 +990,25 @@ fn commit_all_stops_when_a_repository_holds_a_missing_file() {
         assert_eq!(sb.git(&col, &["ls-files", "-s"]), index);
         assert_eq!(head_subject(&sb, &col), "api");
     }
+}
+
+#[test]
+fn commit_all_names_every_repository_it_leaves_out() {
+    let sb = Sandbox::new();
+    let col = dirty(&sb);
+    repository_at(&sb, &col, "users/two");
+    repository_at(&sb, &col, "own");
+    let out = cli(&sb, &col)
+        .args(["git", "commit", "-m", "all", "--all"])
+        .assert()
+        .code(0);
+    assert_eq!(
+        stderr(&out),
+        "note: own, users/two are git repositories of their own, so they are not committed. Your \
+         copies stay here. To add one on purpose, use git submodule add.\n"
+    );
+    assert_eq!(
+        sb.git(&col, &["status", "--porcelain"]),
+        "?? col/own/\n?? col/users/two/\n"
+    );
 }
