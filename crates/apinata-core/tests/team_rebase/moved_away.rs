@@ -231,6 +231,53 @@ fn a_submodule_without_the_teams_new_commit_is_recognised() {
     }
 }
 
+/// The pointer in the index is newer than the copy, whose commit came in with the very first commit
+/// or with a merge. By default git's log passes over what a merge changed.
+#[test]
+fn a_submodule_is_recognised_by_a_first_commit_and_by_a_merge() {
+    for merged in [false, true] {
+        let sb = Sandbox::new();
+        let lib = repository(&sb, sb.path(), "lib");
+        let col = sb.repo("col");
+        sb.git(&col, &["config", "log.showRoot", "false"]);
+        sb.git(&col, &["config", "log.diffMerges", "off"]);
+        let points_to = |id: &str| {
+            let entry = format!("160000,{id},d/sub");
+            sb.git(&col, &["update-index", "--add", "--cacheinfo", &entry]);
+        };
+        if merged {
+            edit(&sb, &col, &[("a.yml", Some("a\n"))]);
+            sb.git(&col, &["switch", "-q", "-c", "side"]);
+            edit(&sb, &col, &[("b.yml", Some("b\n"))]);
+            sb.git(&col, &["switch", "-q", "main"]);
+            edit(&sb, &col, &[("c.yml", Some("c\n"))]);
+            sb.git(&col, &["merge", "-q", "--no-commit", "side"]);
+        }
+        points_to(&rev(&sb, &lib, "HEAD"));
+        sb.git(&col, &["commit", "-q", "-m", "with the submodule"]);
+        sb.git(&col, &["clone", "-q", lib.to_str().unwrap(), "d/sub"]);
+        assert!(clean(&sb, &col));
+        points_to(&edit(&sb, &lib, &[("n.yml", Some("2\n"))]));
+        mv(&col, "d", "e");
+        assert_eq!(told(&sb, &col), submodule("d/sub", "e/sub"), "{merged}");
+    }
+}
+
+/// Its ids are longer, so the collection never had its commit, and git's log refuses to look.
+#[test]
+fn a_repository_with_other_ids_is_not_the_missing_submodule() {
+    let sb = Sandbox::new();
+    let col = with_submodule(&sb);
+    let own = col.join("own");
+    let init = ["init", "-q", "-b", "main", "--object-format=sha256", "own"];
+    sb.git(&col, &init);
+    write(&own, "n.yml", "n\n");
+    sb.commit_all(&own, "own");
+    fs::remove_dir_all(col.join("sub")).unwrap();
+    assert!(commits(&sb, &col));
+    assert!(!has(&sb, &col, "sub") && !has(&sb, &col, "own"));
+}
+
 #[test]
 fn a_submodule_moved_with_git_never_stops() {
     let sb = Sandbox::new();

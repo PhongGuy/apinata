@@ -302,17 +302,26 @@ fn was_at(top: &Path, folder: &[u8], place: &Path, options: &GitOptions) -> Resu
     let (Some(here), Some(head)) = (here, full_id(top, "HEAD", options)?) else {
         return Ok(false);
     };
-    let find = format!(
-        "--find-object={}",
-        String::from_utf8_lossy(&here.stdout).trim()
-    );
-    // The person's settings could follow renames, hide submodules or add signatures to the list.
+    let here = String::from_utf8_lossy(&here.stdout);
+    let here = here.trim();
+    // A repository with another kind of ids can't be the submodule, and git's log refuses its id.
+    if here.len() != head.len() {
+        return Ok(false);
+    }
+    let find = format!("--find-object={here}");
+    // The person's settings could follow renames, hide submodules or what the first commit brought,
+    // or add signatures to the list. `-m` looks at what a merge changed.
     let args = [
         "--literal-pathspecs",
         "-c",
         "log.follow=false",
+        "-c",
+        "log.showRoot=true",
+        "-c",
+        "log.diffMerges=separate",
         "log",
         "-1",
+        "-m",
         "--format=%H",
         "--no-show-signature",
         "--full-history",
