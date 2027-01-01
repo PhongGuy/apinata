@@ -377,7 +377,7 @@ fn active_editor(cx: &mut TestAppContext, s: &Started) -> Entity<RequestEditor> 
 
 /// Puts `slow` in the tag box of the active request without moving the caret there, which would
 /// send the text of the box it leaves.
-fn put_tag(cx: &mut TestAppContext, s: &Started) {
+pub(crate) fn put_tag(cx: &mut TestAppContext, s: &Started) {
     let ed = active_editor(cx, s);
     let input = ed.read_with(cx, |e, cx| {
         e.settings().read(cx).tags().read(cx).input().clone()

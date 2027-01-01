@@ -2267,17 +2267,20 @@ impl Workspace {
 
     /// What keeps the collection at `root` from being switched or pulled, with the item and its
     /// name. A changed document or a command not applied yet comes first and text still being
-    /// typed last, but a draft with a held secret counts as `Secret`. A command alone names the
-    /// collection.
+    /// typed last, but a draft with a held secret counts as `Secret`, and one its store keeps
+    /// waits for its typed text alone. A command alone names the collection.
     pub fn waiting(&self, root: &Path, cx: &App) -> Option<(Waiting, Target, String)> {
         let unsaved = self.unsaved(Some(root), cx).pop()?;
         let snapshot = self.snapshot(root, cx);
-        // A draft always reads as changed, so its secret has to be looked for first.
+        // A draft always reads as changed, so what else it waits for has to be looked for first.
         let why = |target: &Target| {
             let s = snapshot.as_deref()?;
             let draft = matches!(target, Target::Request(item) if item.is_draft());
             if draft && s.holds_any_secret(target) {
                 Some(Waiting::Secret)
+            } else if self.kept_draft(&unsaved.root, s, target, cx) {
+                // Only text typed in it brings a kept draft among the unsaved ones.
+                Some(Waiting::Typing)
             } else {
                 s.waiting(target)
             }
@@ -2328,8 +2331,10 @@ impl Workspace {
     /// Whether the draft `target` of the collection at `root` is unsaved and its store lacks part
     /// of it, text still typed in a box aside; false when no snapshot shows it.
     pub(crate) fn loses_draft(&self, root: &Path, target: &Target, cx: &App) -> bool {
-        self.snapshot(root, cx)
-            .is_some_and(|s| s.is_unsaved(target) && !self.kept_draft(root, &s, target, cx))
+        self.snapshot(root, cx).is_some_and(|s| {
+            (s.waiting(target)).is_some_and(|why| why != Waiting::Typing)
+                && !self.kept_draft(root, &s, target, cx)
+        })
     }
 
     // Whether the draft store keeps all of the draft `target`. It never keeps a typed secret, not

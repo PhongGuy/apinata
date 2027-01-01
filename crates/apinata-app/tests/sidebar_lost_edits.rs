@@ -136,6 +136,15 @@ fn held_back_edits_are_asked_about(cx: &mut TestAppContext) {
     deleting_f_asks(cx, &h, &bin);
 }
 
+#[gpui_kit::test]
+fn text_still_in_a_box_is_asked_about(cx: &mut TestAppContext) {
+    let (h, bin) = shell(cx, range_files());
+    let typing = vec![(h.root.clone(), Target::Request(ip("f/z.yml")))];
+    h.ws.update(cx, |w, cx| w.set_typing(typing, cx));
+    cx.run_until_parked();
+    deleting_f_asks(cx, &h, &bin);
+}
+
 // The edit and the key land in one update, so no snapshot shows the edit yet.
 #[gpui_kit::test]
 fn an_edit_sent_just_before_the_delete_is_asked_about(cx: &mut TestAppContext) {

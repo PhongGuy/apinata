@@ -323,6 +323,26 @@ fn a_file_with_held_back_edits_is_refused_and_says_so(cx: &mut TestAppContext) {
     assert_eq!(bin.len(), 0);
 }
 
+#[gpui_kit::test]
+fn a_file_with_text_still_in_a_box_is_refused_and_says_so(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let col = changed(&sb);
+    let s = git_started(cx, &sb, &col);
+    let bin = with_trash(cx, &s, FakeTrash::new());
+    open_tab(cx, &s.ws, &s.root, "a.yml");
+    frame(cx, s.win);
+    crate::held_boxes::put_tag(cx, &s);
+    let a = apinata_app::command::Target::Request(ip("a.yml"));
+    let typing = vec![(s.root.clone(), a)];
+    s.ws.update(cx, |w, cx| w.set_typing(typing, cx));
+    open_on(cx, &s, col.path());
+    assert_eq!(
+        refusal(cx, &s, "a.yml"),
+        "a.yml has text still being typed in its tab; save or discard it there first"
+    );
+    assert_eq!(bin.len(), 0);
+}
+
 // `a.yml` is on disk again after its rename was staged, so its tab still has a file.
 #[gpui_kit::test]
 fn a_renamed_file_is_refused_for_what_waits_under_its_old_name(cx: &mut TestAppContext) {
