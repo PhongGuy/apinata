@@ -5,7 +5,7 @@
 //! tip, with the local changes that did not conflict in one commit on top.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -455,8 +455,76 @@ const SPARSE: [&str; 8] = [
     "submodule.recurse=false",
 ];
 
-/// Keeps the user's hooks out of the calls that only prepare the temporary worktree.
-const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
+/// The hooks that git can start in the calls that [`NoHooks`] is for.
+const HOOK_EVENTS: [&str; 7] = [
+    "reference-transaction",
+    "post-index-change",
+    "post-checkout",
+    "pre-merge-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-merge",
+];
+
+/// The switches that keep the user's hooks out of the calls that only prepare a pull.
+struct NoHooks(Vec<OsString>);
+
+impl NoHooks {
+    /// The switches for the repository whose absolute git dir is `git_dir`.
+    fn new(git_dir: &Path) -> NoHooks {
+        // `HEAD` is a regular file, so it can't hold a hook on any system.
+        let mut path = OsString::from("core.hooksPath=");
+        path.push(git_dir.join("HEAD"));
+        let mut switches = vec!["-c".into(), path];
+        // Hooks that the config names are not looked up in that path. Older git ignores these.
+        for event in HOOK_EVENTS {
+            switches.push("-c".into());
+            switches.push(format!("hook.{event}.enabled=false").into());
+        }
+        NoHooks(switches)
+    }
+
+    /// The switches, then `args`.
+    fn before<S: AsRef<OsStr>>(&self, args: &[S]) -> Vec<OsString> {
+        let args = args.iter().map(|arg| arg.as_ref().to_owned());
+        self.0.iter().cloned().chain(args).collect()
+    }
+
+    /// [`write_step`] with the switches, which its error leaves out.
+    fn write_step<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        root: &Path,
+        opts: &GitOptions,
+    ) -> Result<(), SyncError> {
+        let out = run::git_write(&self.before(args), &[], root, opts).map_err(from_git)?;
+        match out.status.success() {
+            true => Ok(()),
+            false => Err(from_git(out.failed(args))),
+        }
+    }
+
+    /// The trimmed output of git with the switches, which its error leaves out.
+    fn output(
+        &self,
+        args: &[&str],
+        place: &Place<'_>,
+        input: Option<Vec<u8>>,
+        root: &Path,
+        opts: &GitOptions,
+    ) -> Result<String, SyncError> {
+        let out = run::git_at(&self.before(args), place, input, root, opts).map_err(from_git)?;
+        match out.status.success() {
+            true => Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned()),
+            false => Err(from_git(out.failed(args))),
+        }
+    }
+}
+
+/// The absolute git dir of the repository at `root`, or an error when git names none.
+fn named_git_dir(root: &Path, opts: &GitOptions) -> Result<PathBuf, SyncError> {
+    git_dir(root, opts).ok_or_else(|| failed("git did not name its folder".to_owned()))
+}
 
 /// How a replay of the unpushed commits ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -493,7 +561,7 @@ fn replay(
     base: Option<&str>,
     opts: &GitOptions,
 ) -> Result<Replayed, SyncError> {
-    beside(root, local, opts, |at, opts| {
+    beside(root, local, opts, |at, _, opts| {
         replay_in(at, remote, base, opts)
     })
 }
@@ -501,23 +569,24 @@ fn replay(
 /// Run `steps` in a temporary worktree inside the git dir that is at `start` and holds only its
 /// `.gitattributes` files. HEAD, the branch, the index and the user's files stay as they are, and
 /// the worktree is gone afterwards. The repository's own folder is no argument of `steps`, and the
-/// options they get keep git from looking for one above the worktree.
+/// options they get keep git from looking for one above the worktree. They also get the switches
+/// for calls in which no hook may run.
 fn beside<T>(
     root: &Path,
     start: &str,
     opts: &GitOptions,
-    steps: impl FnOnce(&Path, &GitOptions) -> Result<T, SyncError>,
+    steps: impl FnOnce(&Path, &NoHooks, &GitOptions) -> Result<T, SyncError>,
 ) -> Result<T, SyncError> {
     let slow = &opts.clone().timeout(write_timeout(opts.timeout));
-    let dir =
-        git_dir(root, slow).ok_or_else(|| failed("git did not name its folder".to_owned()))?;
+    let dir = named_git_dir(root, slow)?;
+    let no_hooks = &NoHooks::new(&dir);
     clear_replays(root, &dir, REPLAY, slow);
     // Not removed on drop: the folder and git's record of it are cleared together, by name.
     let at = tempfile::Builder::new()
         .prefix(REPLAY)
         .tempdir_in(&dir)?
         .keep();
-    let done = add_replay(root, &at, start, slow).and_then(|()| {
+    let done = add_replay(no_hooks, root, &at, start, slow).and_then(|()| {
         // Set here for every call inside: without its `.git` file, the folder would lead git to
         // the user's repository around it. The ceiling is for git started by a hook or filter.
         let inside = slow
@@ -525,9 +594,9 @@ fn beside<T>(
             .env("GIT_CEILING_DIRECTORIES", &dir)
             .inside(record_of(&at)?, at.clone());
         only_attributes(&at, &inside)?;
-        let read = [&NO_HOOKS[..], &SPARSE, &["read-tree", "-m", "-u", "HEAD"]].concat();
-        write_step(&read, &at, &inside)?;
-        let done = steps(&at, &inside)?;
+        let read = [&SPARSE[..], &["read-tree", "-m", "-u", "HEAD"]].concat();
+        no_hooks.write_step(&read, &at, &inside)?;
+        let done = steps(&at, no_hooks, &inside)?;
         // Another window may have cleared the worktree, and with it the rules that the steps need.
         if !at.join(".git").try_exists()? {
             return Err(failed(
@@ -543,23 +612,26 @@ fn beside<T>(
 }
 
 /// Make the empty folder `at` a worktree at `start` without any file.
-fn add_replay(root: &Path, at: &Path, start: &str, opts: &GitOptions) -> Result<(), SyncError> {
+fn add_replay(
+    no_hooks: &NoHooks,
+    root: &Path,
+    at: &Path,
+    start: &str,
+    opts: &GitOptions,
+) -> Result<(), SyncError> {
     // With relative paths on, git would rewrite the user's config to say so.
-    let mut add: Vec<&OsStr> = NO_HOOKS.iter().map(OsStr::new).collect();
-    add.extend(
-        [
-            "-c",
-            "worktree.useRelativePaths=false",
-            "worktree",
-            "add",
-            "-q",
-            "--no-checkout",
-            "--detach",
-        ]
-        .map(OsStr::new),
-    );
+    let add = [
+        "-c",
+        "worktree.useRelativePaths=false",
+        "worktree",
+        "add",
+        "-q",
+        "--no-checkout",
+        "--detach",
+    ];
+    let mut add = add.map(OsStr::new).to_vec();
     add.extend([at.as_os_str(), OsStr::new(start)]);
-    write_step(&add, root, opts)
+    no_hooks.write_step(&add, root, opts)
 }
 
 /// The folder in which git keeps the worktree `at`, as the `.git` file in it says.
@@ -788,16 +860,10 @@ fn merge_tips(
     bases: &[String],
     opts: &GitOptions,
 ) -> Result<Option<String>, SyncError> {
-    beside(root, remote, opts, |at, opts| {
-        let write = |args: &[&str], input| {
-            let args = [&NO_HOOKS[..], args].concat();
-            let out = run::git_at(&args, &Place::default(), input, at, opts).map_err(from_git)?;
-            match out.status.success() {
-                true => Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned()),
-                false => Err(from_git(out.failed(&args))),
-            }
-        };
-        match merge_in(at, local, opts)? {
+    beside(root, remote, opts, |at, no_hooks, opts| {
+        let write =
+            |args: &[&str], input| no_hooks.output(args, &Place::default(), input, at, opts);
+        match merge_in(no_hooks, at, local, opts)? {
             Merge::Clean => {}
             Merge::Failed => return Ok(None),
             Merge::Stopped => {
@@ -824,13 +890,17 @@ enum Merge {
 
 /// Merge `local` into the worktree `at` without a commit. An error only when git did not run to its
 /// end.
-fn merge_in(at: &Path, local: &str, opts: &GitOptions) -> Result<Merge, SyncError> {
+fn merge_in(
+    no_hooks: &NoHooks,
+    at: &Path,
+    local: &str,
+    opts: &GitOptions,
+) -> Result<Merge, SyncError> {
     // Git below 2.32 names `ort` but can't merge with it. `recursive` second, since up to 2.47 it
     // doesn't record the base of a file that one side renamed.
     for strategy in ["ort", "recursive"] {
         let merge = [
-            &NO_HOOKS[..],
-            &SPARSE,
+            &SPARSE[..],
             &[
                 "-c",
                 "rerere.enabled=false",
@@ -846,7 +916,7 @@ fn merge_in(at: &Path, local: &str, opts: &GitOptions) -> Result<Merge, SyncErro
             ],
         ]
         .concat();
-        let out = run::git(&merge, at, opts).map_err(from_git)?;
+        let out = run::git(&no_hooks.before(&merge), at, opts).map_err(from_git)?;
         let heads = run::git_paths(at, opts, &["MERGE_HEAD"])
             .ok_or_else(|| failed("git did not name the files of its merge".to_owned()))?;
         if heads.iter().any(|head| head.exists()) {
@@ -1035,9 +1105,7 @@ pub(super) fn merge_to(
 /// The lock that every move and undo in this repository takes.
 fn lock_moves(root: &Path, opts: &GitOptions) -> Result<MoveLock, SyncError> {
     let opts = &opts.clone().timeout(write_timeout(opts.timeout));
-    let dir =
-        git_dir(root, opts).ok_or_else(|| failed("git did not name its folder".to_owned()))?;
-    settle::take_lock(dir).map_err(failed)
+    settle::take_lock(named_git_dir(root, opts)?).map_err(failed)
 }
 
 /// What takes the branch and the files to the target.
@@ -1495,14 +1563,8 @@ fn commit_on(
         index: Some(&index),
         work_tree: None,
     };
-    let git = |args: &[&str], input| {
-        let args = [&NO_HOOKS[..], args].concat();
-        let out = run::git_at(&args, &place, input, root, opts).map_err(from_git)?;
-        match out.status.success() {
-            true => Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned()),
-            false => Err(from_git(out.failed(&args))),
-        }
-    };
+    let no_hooks = NoHooks::new(&guard.dir);
+    let git = |args: &[&str], input| no_hooks.output(args, &place, input, root, opts);
     // Removals go first: such a name may be the folder of a new one.
     let given = changes;
     let mut changes = given.to_vec();
@@ -1536,7 +1598,7 @@ fn commit_tree(
     make_commit(root, sign, parent, tree, message, opts)
 }
 
-/// `git commit-tree` with `flags`.
+/// `git commit-tree` with `flags`, without a hook.
 fn make_commit(
     root: &Path,
     flags: &[&str],
@@ -1546,9 +1608,9 @@ fn make_commit(
     opts: &GitOptions,
 ) -> Result<String, SyncError> {
     let args = ["-p", parent, "-m", message, tree];
-    let args = [&NO_HOOKS[..], &["commit-tree"], flags, &args].concat();
-    let made = lines(root, &args, opts).map_err(from_git)?;
-    Ok(made.trim().to_owned())
+    let args = [&["commit-tree"], flags, &args].concat();
+    let no_hooks = NoHooks::new(&named_git_dir(root, opts)?);
+    no_hooks.output(&args, &Place::default(), None, root, opts)
 }
 
 /// The id of the tree of `commit`.
@@ -1950,10 +2012,8 @@ mod replay_tests {
         untouched(&bed, &local);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_merge_runs_no_hook() {
-        use std::os::unix::fs::PermissionsExt as _;
         let bed = Bed::new();
         let (local, remote) = mergeable(&bed);
         let ran = bed.dir().join("ran");
@@ -1966,14 +2026,276 @@ mod replay_tests {
             "post-index-change",
         ] {
             let at = format!(".git/hooks/{hook}");
-            let lines = format!("#!/bin/sh\necho {hook} >> '{}'\nexit 1\n", ran.display());
+            let lines = format!("#!/bin/sh\necho {hook} >> '{}'\nexit 1\n", for_sh(&ran));
             bed.write(&at, &lines);
-            let mode = fs::Permissions::from_mode(0o755);
-            fs::set_permissions(bed.root.join(&at), mode).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = fs::Permissions::from_mode(0o755);
+                fs::set_permissions(bed.root.join(&at), mode).unwrap();
+            }
         }
         let got = merged(&bed, &local, &remote, &bed.opts);
         assert!(got.is_some());
-        assert_eq!(fs::read_to_string(ran).unwrap_or_default(), "");
+        assert_eq!(fs::read_to_string(&ran).unwrap_or_default(), "");
+        // The same hooks do run in a call without the switches. They fail, so the call may too.
+        run::git(
+            &["checkout", "-q", "--detach", &remote],
+            &bed.root,
+            &bed.opts,
+        )
+        .unwrap();
+        let control = fs::read_to_string(&ran).unwrap_or_default();
+        assert!(control.contains("post-checkout"), "{control:?}");
+    }
+
+    /// The hooks that the calls before a pull could start.
+    const EVENTS: [&str; 7] = [
+        "reference-transaction",
+        "post-index-change",
+        "post-checkout",
+        "pre-merge-commit",
+        "prepare-commit-msg",
+        "commit-msg",
+        "post-merge",
+    ];
+
+    /// `path` as a shell script names it on every system.
+    fn for_sh(path: &Path) -> String {
+        path.to_str().unwrap().replace('\\', "/")
+    }
+
+    /// A commit of one new file on `remote`, made as the fallback of a pull makes it.
+    fn committed_on(bed: &Bed, remote: &str, opts: &GitOptions) -> String {
+        let guard = lock_moves(&bed.root, opts).unwrap();
+        let blob = bed.git(&["rev-parse", &format!("{remote}:f")]);
+        let entry = Entry {
+            mode: "100644".to_owned(),
+            id: blob.trim().to_owned(),
+            new_mode: false,
+            added: true,
+        };
+        commit_on(
+            &guard,
+            &bed.root,
+            remote,
+            &[(&b"kept.txt".to_vec(), &entry)],
+            opts,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_hooks_path_is_a_regular_file_in_the_repositorys_own_git_dir() {
+        let bed = Bed::new();
+        let root = bed.dir().join("with space \u{e9}\u{4e16}/repo");
+        fs::create_dir_all(root.parent().unwrap()).unwrap();
+        fs::rename(&bed.root, &root).unwrap();
+        let bed = bed.moved_to(root);
+        bed.commit(&[("a.txt", Some("a\n"))]);
+        let linked = bed.dir().join("linked \u{e9}");
+        bed.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            linked.to_str().unwrap(),
+        ]);
+        let source = bed.dir().join("source");
+        bed.git(&["clone", "-q", ".", source.to_str().unwrap()]);
+        bed.git(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "--quiet",
+            "add",
+            source.to_str().unwrap(),
+            "sub",
+        ]);
+        let mut seen = BTreeSet::new();
+        for root in [bed.root.clone(), linked, bed.root.join("sub")] {
+            let dir = git_dir(&root, &bed.opts).unwrap();
+            let args = NoHooks::new(&dir).before(&["rev-parse", "--git-path", "hooks"]);
+            let out = run::git(&args, &root, &bed.opts).unwrap();
+            assert!(out.status.success(), "{}", root.display());
+            let hooks = root.join(run::line_path(&out.stdout).unwrap());
+            assert!(hooks.is_file(), "{} is no regular file", hooks.display());
+            let hooks = hooks.canonicalize().unwrap();
+            assert_eq!(hooks.parent(), Some(&*dir.canonicalize().unwrap()));
+            seen.insert(hooks);
+        }
+        assert_eq!(seen.len(), 3, "each has a git dir of its own");
+    }
+
+    /// The subcommand in a logged line of git's arguments; for `worktree`, the one after it.
+    #[cfg(target_os = "linux")]
+    fn subcommand(line: &str) -> &str {
+        let mut words = line.split(' ');
+        while let Some(word) = words.next() {
+            match word {
+                "-c" => drop(words.next()),
+                "worktree" => {}
+                flag if flag.starts_with("--") => {}
+                name => return name,
+            }
+        }
+        ""
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn every_call_that_prepares_a_pull_carries_the_switches() {
+        let bed = Bed::new();
+        let long = Some("1\n2\n3\n4\n5\n6\n7\n8\n");
+        // A rename on one side, so the merge also writes an index entry.
+        let (local, remote) = forked(
+            &bed,
+            &[("f", long), ("k", Some("k\n"))],
+            &[("f", None), ("g", long)],
+            &[("f", None), ("k", Some("theirs\n"))],
+        );
+        let side = bed.commit(&[("f", long)]);
+        bed.git(&["reset", "-q", "--hard", &local]);
+        let log = bed.dir().join("calls");
+        let opts = bed.with_git(&format!("printf '%s\\n' \"$*\" >> '{}'", log.display()));
+        let git_dir = git_dir(&bed.root, &bed.opts).unwrap();
+        let path = format!(" -c core.hooksPath={}/HEAD ", git_dir.display());
+        let check = |name: &str, want: &[&str]| {
+            let calls = fs::read_to_string(&log).unwrap();
+            fs::remove_file(&log).unwrap();
+            let mut left = want.to_vec();
+            for call in calls.lines() {
+                let sub = subcommand(call);
+                left.retain(|want| *want != sub);
+                if !want.contains(&sub) {
+                    continue;
+                }
+                assert!(call.contains(&path), "{name}: {call}");
+                assert_eq!(call.matches("core.hooksPath=").count(), 1, "{name}: {call}");
+                for event in EVENTS {
+                    let off = format!(" -c hook.{event}.enabled=false ");
+                    assert!(call.contains(&off), "{name}, {event}: {call}");
+                }
+            }
+            assert!(left.is_empty(), "{name}: no call of {left:?} in {calls}");
+            calls
+        };
+        assert!(merged(&bed, &local, &remote, &opts).is_some());
+        let merge = ["add", "read-tree", "merge", "update-index", "write-tree"];
+        check("merge", &merge[..]);
+        committed_on(&bed, &side, &opts);
+        let commit = ["read-tree", "update-index", "write-tree", "commit-tree"];
+        check("commit", &commit);
+        replay(&bed.root, &local, &remote, None, &opts).unwrap();
+        let calls = check("replay", &["add", "read-tree"]);
+        // The rebase itself keeps the user's hooks, which may refuse it.
+        let rebase = calls.lines().find(|call| subcommand(call) == "rebase");
+        assert!(!rebase.unwrap().contains("hook"), "{rebase:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn without_a_git_dir_no_commit_is_made() {
+        let bed = Bed::new();
+        let tip = bed.commit(&[("a.txt", Some("a\n"))]);
+        let log = bed.dir().join("calls");
+        let opts = bed.with_git(&format!(
+            "printf '%s\\n' \"$*\" >> '{}'\n\
+             case \"$*\" in *--absolute-git-dir*) exit 1 ;; esac",
+            log.display()
+        ));
+        let tree = tree_of(&bed.root, &tip, &bed.opts).unwrap();
+        let got = make_commit(&bed.root, &[], &tip, &tree, "m", &opts);
+        assert!(got.is_err(), "{got:?}");
+        let calls = fs::read_to_string(log).unwrap();
+        assert!(!calls.contains("commit-tree"), "{calls}");
+    }
+
+    #[test]
+    fn an_error_names_the_command_without_the_switches() {
+        let bed = Bed::new();
+        let tip = bed.commit(&[("a.txt", Some("a\n"))]);
+        let made = make_commit(&bed.root, &[], &tip, "no-such-tree", "m", &bed.opts);
+        let prepared = replay(&bed.root, "no-such-commit", &tip, None, &bed.opts);
+        for (error, command) in [
+            (made.unwrap_err(), "git commit-tree "),
+            (prepared.unwrap_err(), " worktree add "),
+        ] {
+            let text = error.to_string();
+            assert!(text.contains(command), "{text}");
+            assert!(!text.contains("hook"), "{text}");
+        }
+    }
+
+    /// The first two numbers in what `git --version` prints. Text that can't be read counts as the
+    /// newest git, so that a test fails on it and does not skip.
+    fn version_of(text: &str) -> (u32, u32) {
+        let numbers = text.trim().strip_prefix("git version ").and_then(|rest| {
+            let mut parts = rest.split(['.', ' ']).map(str::parse);
+            Some((parts.next()?.ok()?, parts.next()?.ok()?))
+        });
+        numbers.unwrap_or((u32::MAX, u32::MAX))
+    }
+
+    #[test]
+    fn a_version_that_cannot_be_read_counts_as_new() {
+        for (text, version) in [
+            ("git version 2.98.0\n", (2, 98)),
+            ("git version 2.56.1.windows.2\r\n", (2, 56)),
+            ("git version 2.50.1 (Apple Git-155)\n", (2, 50)),
+            ("git version 2.55-rc1\n", (u32::MAX, u32::MAX)),
+            ("git version next\n", (u32::MAX, u32::MAX)),
+            ("", (u32::MAX, u32::MAX)),
+        ] {
+            assert_eq!(version_of(text), version, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_hook_from_the_config_stays_out_of_what_prepares_a_pull() {
+        let bed = Bed::new();
+        let (local, remote) = mergeable(&bed);
+        let ran = bed.dir().join("ran");
+        for event in EVENTS {
+            let command = format!("echo {event} >> '{}'", for_sh(&ran));
+            bed.git(&["config", &format!("hook.mark-{event}.command"), &command]);
+            bed.git(&["config", &format!("hook.mark-{event}.event"), event]);
+        }
+        // What ran since the last look.
+        let marks = || {
+            let text = fs::read_to_string(&ran).unwrap_or_default();
+            let _ = fs::remove_file(&ran);
+            text
+        };
+        marks();
+        bed.git(&["update-ref", "refs/heads/probe", &local]);
+        let version = version_of(&bed.git(&["--version"]));
+        if marks().is_empty() {
+            assert!(version < (2, 54), "git {version:?} ran no config hook");
+            println!("skipped: this git runs no hook from its config");
+            return;
+        }
+        let off = "hook.reference-transaction.enabled=false";
+        bed.git(&["-c", off, "update-ref", "refs/heads/probe", &remote]);
+        if !marks().is_empty() {
+            assert!(version < (2, 55), "git {version:?} ran a hook switched off");
+            println!("skipped: this git has no switch for all hooks of one event");
+            return;
+        }
+        let index = bed.dir().join("control-index");
+        let place = Place {
+            index: Some(&index),
+            work_tree: None,
+        };
+        run::git_at(&["read-tree", &remote], &place, None, &bed.root, &bed.opts).unwrap();
+        assert!(marks().contains("post-index-change"), "the control");
+
+        beside(&bed.root, &local, &bed.opts, |_, _, _| Ok(())).unwrap();
+        assert_eq!(marks(), "", "preparing a replay");
+        assert!(merged(&bed, &local, &remote, &bed.opts).is_some());
+        assert_eq!(marks(), "", "a merge");
+        committed_on(&bed, &remote, &bed.opts);
+        assert_eq!(marks(), "", "a commit");
     }
 
     // Git below 2.32 knows the name `ort` but can't merge with it.
