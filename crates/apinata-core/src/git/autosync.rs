@@ -32,10 +32,11 @@ use super::{
 /// is a git repository of its own is left out; a submodule that git tracks is not. A `.env` that
 /// HEAD does not have is never committed: git is made to ignore it, and where that fails nothing
 /// is committed and the error is `Unfinished`. While a file has an unresolved conflict, or no
-/// branch is checked out, nothing is staged or written either, and the error is `Held`. Nor is it
-/// while HEAD holds two names that are one file on this disk, which is `Twins`, or the index
-/// already does, as after a merge, which is `Unfinished`. A rename of the user's that git takes
-/// for a second name of one file is unstaged again and is `Unfinished` too.
+/// branch is checked out, nothing is staged or written either, and the error is `Held`. So it is
+/// when a tracked file or submodule is missing from its place and a folder that is left out holds
+/// the same. Nothing is staged while HEAD holds two names that are one file on this disk, which is
+/// `Twins`, or the index already does, as after a merge, which is `Unfinished`. A rename of the
+/// user's that git takes for a second name of one file is unstaged again and is `Unfinished` too.
 pub fn commit_all(
     root: &Path,
     message: &str,
@@ -49,6 +50,13 @@ pub fn commit_all(
     let before = no_pair_in_index(top, opts)?;
     waits_for_the_person(top, opts)?;
     let repositories = hide_dotenv(top, opts).map_err(uncommitted)?;
+    // Its new place is left out, so the commit would only delete it for the team.
+    if !repositories.is_empty() {
+        let missing = nested::missing(top, opts)?;
+        if let Some(moved) = nested::moved_into(&missing, &repositories, top, opts)? {
+            return Err(CommitError::Held(moved.held_text()));
+        }
+    }
     // All three run before an error counts, since an `add` that fails may have written the index: a
     // pair of ours left staged would pass for one that git staged from then on.
     let staged = match repositories.is_empty() {

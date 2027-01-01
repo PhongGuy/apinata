@@ -30,7 +30,7 @@ pub fn with_submodule(sb: &Sandbox) -> PathBuf {
 }
 
 /// [`with_submodule`], at `rel`.
-fn with_submodule_at(sb: &Sandbox, rel: &str) -> PathBuf {
+pub fn with_submodule_at(sb: &Sandbox, rel: &str) -> PathBuf {
     let col = base_with(sb, &[]);
     let lib = sb.repo("lib");
     write(&lib, "s.yml", "s\n");

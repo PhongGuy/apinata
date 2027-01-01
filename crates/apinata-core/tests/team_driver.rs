@@ -16,6 +16,7 @@ use crate::rewritten_history::{
 use crate::secret_renames::{env, env_with_host, names, row};
 use crate::team_auth::TOKEN;
 use crate::team_rebase::half_done::{NEW, plain, text};
+use crate::team_rebase::moved_away::renamed;
 use crate::team_rebase::nested::{
     empty, remove_submodule, repository, tracked_for_a_submodule, with_submodule,
 };
@@ -910,6 +911,47 @@ fn a_repository_in_the_way_stops_sync_once_and_goes_on() {
         repository(&sb, &col, "own");
         teammate(&sb, &[("own/new.yml", Some("theirs\n"))]);
         stops_once_and_goes_on(&sb, &col, "own", role);
+    }
+}
+
+/// The folder's new place is not sent, so sync would only delete the old one for the team.
+#[test]
+fn a_renamed_repository_stops_sync_once_and_goes_on() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for back in [true, false] {
+        let sb = Sandbox::new();
+        let col = renamed(&sb, true);
+        write(&col, "c.txt", "c\n");
+        let commits = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&commits);
+        let seen = move |status: &apinata_core::team::TeamStatus| {
+            if status.state == TeamState::Committing {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        let sync = TeamSync::start(config(&sb, &col, Role::Write), Box::new(seen));
+        let held = || {
+            matches!(sync.status().state, TeamState::Blocked(Block::Held { message })
+                if message.starts_with("api/r.yml is missing from its place"))
+        };
+        wait("the hold", held);
+        let before = commits.load(Ordering::SeqCst);
+        // Longer than several debounces, so a loop would show.
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(commits.load(Ordering::SeqCst), before);
+        assert!(held() && !origin_has(&sb, "c.txt", "c"));
+        assert!(origin_has(&sb, "api/r.yml", "r"));
+        if back {
+            std::fs::rename(col.join("renamed"), col.join("api")).unwrap();
+        } else {
+            let gone = [PathBuf::from("api/r.yml")];
+            apinata_core::stage(&col, &gone, &sb.options()).unwrap();
+        }
+        sync.changed();
+        wait("the push", || origin_has(&sb, "c.txt", "c"));
+        wait("rest", || at_rest(&sync));
+        assert_eq!(origin_has(&sb, "api/r.yml", "r"), back);
     }
 }
 

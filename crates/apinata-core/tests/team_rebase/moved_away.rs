@@ -1,0 +1,290 @@
+//! A folder that is a git repository of its own was moved by hand: its new place is left out of the
+//! commit of everything, so to commit that the old one is gone would delete it for the team.
+
+use super::half_done::{snapshot, text};
+use super::nested::{repository, with_submodule, with_submodule_at};
+use super::*;
+
+use std::collections::BTreeMap;
+
+use apinata_core::{CommitError, commit_all, stage};
+
+/// What the commit of everything says as it stops. It staged, committed and moved nothing.
+fn told(sb: &Sandbox, col: &Path) -> String {
+    let before = state(sb, col);
+    let got = commit_all(col, "m", &sb.options());
+    assert_eq!(state(sb, col), before);
+    match got {
+        Err(CommitError::Held(text)) => text,
+        other => panic!("expected Held, got {other:?}"),
+    }
+}
+
+fn state(sb: &Sandbox, col: &Path) -> (String, String, BTreeMap<PathBuf, String>) {
+    let index = sb.git(col, &["ls-files", "-s"]);
+    (rev(sb, col, "HEAD"), index, snapshot(col))
+}
+
+fn commits(sb: &Sandbox, col: &Path) -> bool {
+    commit_all(col, "m", &sb.options()).unwrap().is_some()
+}
+
+fn has(sb: &Sandbox, col: &Path, rel: &str) -> bool {
+    let listed = sb.git(
+        col,
+        &["ls-tree", "-r", "-z", "--full-tree", "--name-only", "HEAD"],
+    );
+    listed.split_terminator('\0').any(|path| path == rel)
+}
+
+fn mv(col: &Path, from: &str, to: &str) {
+    fs::rename(col.join(from), col.join(to)).unwrap();
+}
+
+fn one_file(path: &str, folder: &str) -> String {
+    format!(
+        "{path} is missing from its place, and the same file is in {folder}, which is a git \
+         repository of its own and is not sent. Going on would delete {path} for your team, so \
+         nothing is sent. If you renamed the folder, rename it back, or move {folder}/.git to a \
+         folder outside your collection's git repository. If your team should lose the file, stage \
+         its deletion in Changes. Sync goes on by itself."
+    )
+}
+
+fn submodule(path: &str, folder: &str) -> String {
+    format!(
+        "The submodule {path} is missing from its place, and its commit is in {folder}. Going on \
+         would remove it for your team, so nothing is sent. Move it back to {path}, then use git mv \
+         to move it. If your team should lose it, stage its deletion in Changes. Sync goes on by \
+         itself."
+    )
+}
+
+/// The tracked folder `folder` is a repository of its own too, with a commit or without one.
+fn own_git(sb: &Sandbox, col: &Path, folder: &str, with_commit: bool) {
+    let at = col.join(folder);
+    sb.git(&at, &["init", "-q", "-b", "main"]);
+    if with_commit {
+        sb.commit_all(&at, "mine");
+    }
+}
+
+/// `api/r.yml`, in a folder with its own `.git`, was renamed to `renamed`.
+pub fn renamed(sb: &Sandbox, with_commit: bool) -> PathBuf {
+    let col = base_with(sb, &[("api/r.yml", Some("r\n"))]);
+    own_git(sb, &col, "api", with_commit);
+    mv(&col, "api", "renamed");
+    col
+}
+
+#[test]
+fn a_renamed_folder_with_its_own_git_is_not_sent_as_deleted() {
+    for with_commit in [false, true] {
+        let sb = Sandbox::new();
+        let col = renamed(&sb, with_commit);
+        write(&col, "new.yml", "n\n");
+        assert_eq!(told(&sb, &col), one_file("api/r.yml", "renamed"));
+        // Each way out that the text names.
+        mv(&col, "renamed", "api");
+        assert!(commits(&sb, &col));
+        assert!(has(&sb, &col, "api/r.yml") && has(&sb, &col, "new.yml"));
+        mv(&col, "api", "renamed");
+        told(&sb, &col);
+        fs::rename(col.join("renamed/.git"), sb.path().join("away.git")).unwrap();
+        assert!(commits(&sb, &col));
+        assert!(has(&sb, &col, "renamed/r.yml") && !has(&sb, &col, "api/r.yml"));
+        assert!(clean(&sb, &col));
+    }
+}
+
+#[test]
+fn a_repository_in_a_renamed_folder_is_found_too() {
+    let sb = Sandbox::new();
+    let col = base_with(
+        &sb,
+        &[
+            ("top/api/deep/r.yml", Some("r\n")),
+            ("top/x.yml", Some("x\n")),
+        ],
+    );
+    own_git(&sb, &col, "top/api", true);
+    mv(&col, "top", "other");
+    let want = one_file("top/api/deep/r.yml", "other/api");
+    assert_eq!(told(&sb, &col), want);
+    // Also when the collection is only a part of the repository.
+    write(&col, "part/p.yml", "p\n");
+    let got = commit_all(&col.join("part"), "m", &sb.options());
+    assert!(
+        matches!(&got, Err(CommitError::Held(text)) if *text == want),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn one_file_that_was_not_edited_is_enough() {
+    let sb = Sandbox::new();
+    let files = [("api/r.yml", Some("r\n")), ("api/s.yml", Some("s\n"))];
+    let col = base_with(&sb, &files);
+    own_git(&sb, &col, "api", false);
+    mv(&col, "api", "renamed");
+    write(&col, "renamed/r.yml", "edited\n");
+    assert_eq!(told(&sb, &col), one_file("api/s.yml", "renamed"));
+}
+
+#[test]
+fn several_files_are_counted() {
+    let sb = Sandbox::new();
+    let odd = "api/z \u{fc}'.yml";
+    let files = [
+        ("api/r.yml", Some("r\n")),
+        ("api/s.yml", Some("s\n")),
+        (odd, Some("z\n")),
+    ];
+    let col = base_with(&sb, &files);
+    own_git(&sb, &col, "api", false);
+    mv(&col, "api", "renamed");
+    // Another folder with one of them adds nothing to the count.
+    repository(&sb, &col, "zoo");
+    write(&col, "zoo/r.yml", "r\n");
+    assert_eq!(
+        told(&sb, &col),
+        "api/r.yml and 2 more files are missing from their place, and the same files are in \
+         renamed, which is a git repository of its own and is not sent. Going on would delete them \
+         for your team, so nothing is sent. If you renamed the folder, rename it back, or move \
+         renamed/.git to a folder outside your collection's git repository. If your team should \
+         lose the files, stage their deletions in Changes. Sync goes on by itself."
+    );
+    fs::remove_file(col.join("renamed/s.yml")).unwrap();
+    assert!(told(&sb, &col).starts_with("api/r.yml and 1 more file are missing"));
+}
+
+#[test]
+fn a_file_with_other_line_ends_on_disk_is_the_same_file() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("api/r.yml", Some("r\n"))]);
+    sb.git(&col, &["config", "core.autocrlf", "true"]);
+    write(&col, "api/r.yml", "r\r\n");
+    assert!(!commits(&sb, &col), "git has it with plain line ends");
+    own_git(&sb, &col, "api", false);
+    mv(&col, "api", "renamed");
+    assert_eq!(told(&sb, &col), one_file("api/r.yml", "renamed"));
+}
+
+/// Nobody can tell whether it is the same file, and a deletion can't be taken back for the team.
+#[cfg(unix)]
+#[test]
+fn a_file_that_git_cannot_read_stops_the_commit() {
+    let sb = Sandbox::new();
+    let col = renamed(&sb, false);
+    let index = sb.git(&col, &["ls-files", "-s"]);
+    let shut = crate::common::ModeGuard::set(col.join("renamed/r.yml"), 0);
+    let got = commit_all(&col, "m", &sb.options());
+    assert!(
+        matches!(&got, Err(CommitError::Git(e)) if e.to_string().contains("r.yml")),
+        "{got:?}"
+    );
+    drop(shut);
+    assert_eq!(sb.git(&col, &["ls-files", "-s"]), index);
+}
+
+#[test]
+fn a_submodule_moved_by_hand_stops_the_commit() {
+    // The folder that is renamed, its new name, where the submodule is then.
+    for (from, to, now) in [("d", "e", "e/sub"), ("d/sub", "d/new", "d/new")] {
+        for moved_on in [false, true] {
+            let sb = Sandbox::new();
+            let col = with_submodule_at(&sb, "d/sub");
+            edit(&sb, &col, &[("d/x.yml", Some("x\n"))]);
+            if moved_on {
+                edit(&sb, &col.join("d/sub"), &[("s.yml", Some("2\n"))]);
+            }
+            mv(&col, from, to);
+            assert_eq!(told(&sb, &col), submodule("d/sub", now));
+            mv(&col, to, from);
+            sb.git(&col, &["mv", "d/sub", "moved"]);
+            assert!(commits(&sb, &col));
+            assert!(has(&sb, &col, "moved") && !has(&sb, &col, "d/sub"));
+            assert!(clean(&sb, &col));
+        }
+    }
+}
+
+#[test]
+fn a_submodule_moved_with_git_never_stops() {
+    let sb = Sandbox::new();
+    let col = with_submodule(&sb);
+    repository(&sb, &col, "own");
+    sb.git(&col, &["mv", "sub", "moved"]);
+    assert!(commits(&sb, &col));
+    assert!(has(&sb, &col, "moved") && !has(&sb, &col, "sub") && !has(&sb, &col, "own"));
+}
+
+#[test]
+fn a_staged_deletion_is_sent() {
+    let sb = Sandbox::new();
+    let col = renamed(&sb, true);
+    told(&sb, &col);
+    stage(&col, &[PathBuf::from("api/r.yml")], &sb.options()).unwrap();
+    assert!(commits(&sb, &col));
+    assert!(!has(&sb, &col, "api/r.yml") && !has(&sb, &col, "renamed"));
+    assert_eq!(text(&col, "renamed/r.yml"), "r\n");
+
+    let sb = Sandbox::new();
+    let col = with_submodule(&sb);
+    mv(&col, "sub", "moved");
+    told(&sb, &col);
+    stage(&col, &[PathBuf::from("sub")], &sb.options()).unwrap();
+    assert!(commits(&sb, &col));
+    assert!(!has(&sb, &col, "sub") && !has(&sb, &col, "moved"));
+    assert_eq!(text(&col, "moved/s.yml"), "s\n");
+}
+
+#[test]
+fn a_deletion_that_has_nothing_to_do_with_it_is_sent() {
+    // What the team has, what my repository has in the same place.
+    for (theirs, mine) in [("x\n", None), ("x\n", Some("other\n")), ("", Some(""))] {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[("api/r.yml", Some(theirs))]);
+        repository(&sb, &col, "own");
+        if let Some(mine) = mine {
+            write(&col, "own/r.yml", mine);
+        }
+        fs::remove_dir_all(col.join("api")).unwrap();
+        assert!(commits(&sb, &col), "{theirs:?}, {mine:?}");
+        assert!(!has(&sb, &col, "api/r.yml") && !has(&sb, &col, "own"));
+    }
+}
+
+#[test]
+fn a_worktree_of_the_collection_inside_it_does_not_stop_a_deletion() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("api/r.yml", Some("r\n"))]);
+    sb.git(&col, &["worktree", "add", "-q", "-b", "wt", "wt"]);
+    fs::remove_file(col.join("api/r.yml")).unwrap();
+    assert!(commits(&sb, &col));
+    assert!(!has(&sb, &col, "api/r.yml"));
+    assert_eq!(text(&col, "wt/api/r.yml"), "r\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn git_is_asked_for_missing_files_only_beside_a_repository() {
+    use crate::git_sync::{logged, wrapped};
+    for beside in [false, true] {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[]);
+        if beside {
+            repository(&sb, &col, "own");
+        }
+        write(&col, "new.yml", "n\n");
+        let (opts, log) = wrapped(&sb, "committing", "none", ":", "");
+        assert!(commit_all(&col, "m", &opts).unwrap().is_some());
+        let log = logged(&log);
+        let asked = log.lines().filter(|l| l.contains(" diff-files "));
+        assert_eq!(asked.count(), usize::from(beside), "{log}");
+        assert!(
+            !log.contains("hash-object") && !log.contains("cat-file -e"),
+            "{log}"
+        );
+    }
+}

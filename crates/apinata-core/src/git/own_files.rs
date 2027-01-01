@@ -609,7 +609,7 @@ fn differing(
 }
 
 /// `name` as a quoted line that git reads back exactly, whatever is in it.
-fn quoted(name: &[u8]) -> Vec<u8> {
+pub(super) fn quoted(name: &[u8]) -> Vec<u8> {
     let bytes: String = name.iter().map(|byte| format!("\\{byte:03o}")).collect();
     format!("\"{bytes}\"\n").into_bytes()
 }

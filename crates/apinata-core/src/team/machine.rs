@@ -70,8 +70,8 @@ pub enum Block {
         /// The hook's output.
         output: String,
     },
-    /// Git waits for the person: a conflict is not resolved, or no branch is checked out. The next
-    /// commit that lands clears it.
+    /// Git waits for the person: a conflict is not resolved, no branch is checked out, or a folder
+    /// that is a git repository of its own was moved. The next commit that lands clears it.
     Held {
         /// What is waiting and what to do.
         message: String,

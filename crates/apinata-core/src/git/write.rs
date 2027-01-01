@@ -65,8 +65,9 @@ pub enum CommitError {
     /// Git has no author or committer name and email, so the commit did not run.
     #[error("git needs your name and email before it can commit")]
     NoIdentity,
-    /// An automatic commit waits for the person: a file has an unresolved conflict, or no branch is
-    /// checked out. Nothing was staged or written.
+    /// An automatic commit waits for the person: a file has an unresolved conflict, no branch is
+    /// checked out, or a file or submodule is missing from its place while a git repository of its own,
+    /// which is not committed, holds the same. Nothing was staged or committed.
     #[error("{0}")]
     Held(String),
     /// HEAD holds two names that are one file on this disk, so an automatic commit would change or

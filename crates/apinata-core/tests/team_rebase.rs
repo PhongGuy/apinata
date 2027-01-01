@@ -9,6 +9,7 @@ mod file_against_folder;
 pub mod half_done;
 mod held;
 mod left_behind;
+pub mod moved_away;
 pub mod nested;
 mod own_files;
 mod replay;

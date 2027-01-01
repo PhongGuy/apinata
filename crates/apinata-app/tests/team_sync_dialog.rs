@@ -809,6 +809,46 @@ fn a_held_sync_says_why_and_offers_retry(cx: &mut TestAppContext) {
     assert!(shown(cx, s.win, "team-retry"));
 }
 
+/// Staging writes only git's own files, and nobody presses Retry.
+#[gpui_kit::test]
+fn staging_a_deletion_in_changes_wakes_a_held_sync(cx: &mut TestAppContext) {
+    use apinata_app::workspace::GitWrite;
+    let (sb, col) = (Sandbox::new(), collection());
+    write(col.path(), "api/r.yml", &request("r", "http://x/r"));
+    let bare = shared_origin(&sb, col.path());
+    let s = app(cx, &sb, &col);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    sb.git(&col.path().join("api"), &["init", "-q"]);
+    std::fs::rename(col.path().join("api"), col.path().join("renamed")).unwrap();
+    wait_for(cx, "the hold", |cx| {
+        matches!(state(cx, &s), Some(TeamState::Blocked(Block::Held { .. })))
+    });
+    // What the watcher still had to say about the rename is over by then.
+    std::thread::sleep(Duration::from_millis(500));
+    settle(cx);
+    let view = open(cx, &s);
+    assert_eq!(
+        lines(cx, &view),
+        [
+            "api/r.yml is missing from its place, and the same file is in renamed, which is a git \
+             repository of its own and is not sent. Going on would delete api/r.yml for your team, \
+             so nothing is sent. If you renamed the folder, rename it back, or move renamed/.git \
+             to a folder outside your collection's git repository. If your team should lose the \
+             file, stage its deletion in Changes. Sync goes on by itself."
+        ]
+    );
+    assert!(origin_has(&sb, &bare, "api/r.yml", "http://x/r"));
+    let deletion = GitWrite::Stage(vec!["api/r.yml".into()]);
+    s.ws.update(cx, |w, cx| {
+        w.run_git_write(&s.root, deletion, cx)
+            .expect("git is on")
+            .detach();
+    });
+    wait_for(cx, "in sync", |cx| lines(cx, &view) == ["In sync."]);
+    assert!(!origin_has(&sb, &bare, "api/r.yml", "http://x/r"));
+    assert!(col.path().join("renamed/r.yml").is_file());
+}
+
 #[gpui_kit::test]
 fn a_file_in_the_way_is_named_and_sync_goes_on_once_it_is_away(cx: &mut TestAppContext) {
     use apinata_app::open_external::{self, FileOpener};
