@@ -10,7 +10,7 @@ use crate::git_sync::{logged, wrapped};
 
 use apinata_core::team::{SyncFailure, classify};
 use apinata_core::{CommitError, SwitchError, Switched, branches, commit_all, switch_branch};
-use apinata_core::{discard_changes, is_dirty, squash_unpushed};
+use apinata_core::{discard_changes, is_dirty, own_repositories_text, squash_unpushed, stage};
 
 const EVERY_PULL: [Go; 3] = [pulled, by_hand, squashed];
 
@@ -992,4 +992,84 @@ fn my_repository_outlives_a_submodule_that_comes_and_goes_above_it() {
             }
         }
     }
+}
+
+/// What the next commit would add, change or delete, conflicts left out.
+fn staged(sb: &Sandbox, col: &Path) -> Vec<String> {
+    let args = [
+        "diff",
+        "--cached",
+        "--name-only",
+        "--no-renames",
+        "--diff-filter=AMD",
+    ];
+    sb.git(col, &args).lines().map(str::to_owned).collect()
+}
+
+fn paths(names: &[&str]) -> Vec<PathBuf> {
+    names.iter().map(PathBuf::from).collect()
+}
+
+#[test]
+fn stage_all_leaves_a_repository_out_and_its_name_takes_it() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    repository(&sb, &col, "own");
+    repository(&sb, &col, "deep/own");
+    write(&col, "deep/new.yml", "n\n");
+    fs::remove_file(col.join("a.txt")).unwrap();
+    let opts = sb.options();
+    let done = stage(&col, &["."], &opts).unwrap();
+    assert_eq!(done.repositories, paths(&["deep/own", "own"]));
+    assert_eq!(done.conflicts, paths(&[]));
+    assert_eq!(staged(&sb, &col), ["a.txt", "deep/new.yml"]);
+    let done = stage(&col, &["deep"], &opts).unwrap();
+    assert_eq!(done.repositories, paths(&["deep/own"]));
+    let done = stage(&col, &["./own"], &opts).unwrap();
+    assert_eq!(done.repositories, paths(&[]));
+    assert_eq!(staged(&sb, &col), ["a.txt", "deep/new.yml", "own"]);
+    let done = stage(&col, &[".", "deep/own"], &opts).unwrap();
+    assert_eq!(done.repositories, paths(&[]));
+    assert_eq!(
+        staged(&sb, &col),
+        ["a.txt", "deep/new.yml", "deep/own", "own"]
+    );
+}
+
+#[test]
+fn a_conflict_and_a_repository_are_named_apart() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("b.txt", Some("base\n"))]);
+    sb.git(&col, &["switch", "-q", "-c", "side"]);
+    edit(&sb, &col, &[("b.txt", Some("side\n"))]);
+    sb.git(&col, &["switch", "-q", "main"]);
+    edit(&sb, &col, &[("b.txt", Some("main\n"))]);
+    sb.git_fails(&col, &["merge", "side"]);
+    repository(&sb, &col, "own");
+    write(&col, "new.yml", "n\n");
+    let done = stage(&col, &["."], &sb.options()).unwrap();
+    assert_eq!(done.conflicts, paths(&["b.txt"]));
+    assert_eq!(done.repositories, paths(&["own"]));
+    assert_eq!(staged(&sb, &col), ["new.yml"]);
+}
+
+#[test]
+fn the_text_names_the_folders_and_the_way_to_add_one() {
+    let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    assert_eq!(own_repositories_text(&[], true), None);
+    assert_eq!(
+        own_repositories_text(&names(&["sub"]), true).unwrap(),
+        "sub is a git repository of its own, so it is not committed or sent to your team. Your \
+         copy stays here. To add it on purpose, use git submodule add."
+    );
+    assert_eq!(
+        own_repositories_text(&names(&["sub"]), false).unwrap(),
+        "sub is a git repository of its own, so it is not committed. Your copy stays here. To add \
+         it on purpose, use git submodule add."
+    );
+    assert_eq!(
+        own_repositories_text(&names(&["a", "b"]), true).unwrap(),
+        "a, b are git repositories of their own, so they are not committed or sent to your team. \
+         Your copies stay here. To add one on purpose, use git submodule add."
+    );
 }

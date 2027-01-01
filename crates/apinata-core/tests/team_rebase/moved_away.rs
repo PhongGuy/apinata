@@ -8,7 +8,7 @@ use super::*;
 
 use std::collections::BTreeMap;
 
-use apinata_core::{CommitError, commit_all, stage};
+use apinata_core::{CommitError, GitError, commit_all, stage};
 
 /// What the commit of everything says as it stops. It staged, committed and moved nothing.
 fn told(sb: &Sandbox, col: &Path) -> String {
@@ -306,6 +306,115 @@ fn a_staged_deletion_is_sent() {
     assert!(commits(&sb, &col));
     assert!(!has(&sb, &col, "sub") && !has(&sb, &col, "moved"));
     assert_eq!(text(&col, "moved/s.yml"), "s\n");
+}
+
+/// What staging `path` says as it stops. It staged and moved nothing.
+fn not_staged(sb: &Sandbox, col: &Path, path: &str) -> String {
+    let before = state(sb, col);
+    let got = stage(col, &[path], &sb.options());
+    assert_eq!(state(sb, col), before);
+    match got {
+        Err(GitError::Unfinished(text)) => text,
+        other => panic!("expected Unfinished, got {other:?}"),
+    }
+}
+
+#[test]
+fn staging_a_folder_around_both_places_stops() {
+    let sb = Sandbox::new();
+    let files = [
+        ("top/api/r.yml", Some("r\n")),
+        ("top/api/s.yml", Some("s\n")),
+        ("top/x.yml", Some("x\n")),
+    ];
+    let col = base_with(&sb, &files);
+    own_git(&sb, &col, "top/api", true);
+    mv(&col, "top/api", "top/renamed");
+    write(&col, "new.yml", "n\n");
+    let several = "Nothing was staged: top/api/r.yml and 1 more file are missing from their place, \
+                   and the same files are in top/renamed, which is a git repository of its own and \
+                   is left out. Going on would stage only that they are gone. If you renamed the \
+                   folder, rename it back, or move top/renamed/.git to a folder outside your \
+                   collection's git repository. If the files should go, stage each of them by its \
+                   own name.";
+    for path in [".", "top", "./top/"] {
+        assert_eq!(not_staged(&sb, &col, path), several, "{path}");
+    }
+    // The names in the text start at the repository's top folder.
+    assert_eq!(not_staged(&sb, &col.join("top"), "."), several);
+    // A file that is named is meant, and the other one still stops it.
+    let opts = sb.options();
+    let one = several
+        .replace(
+            "r.yml and 1 more file are missing from their place",
+            "s.yml is missing from its place",
+        )
+        .replace("the same files are", "the same file is")
+        .replace("that they are gone", "that it is gone")
+        .replace(
+            "the files should go, stage each of them",
+            "the file should go, stage it",
+        );
+    let got = stage(&col, &[".", "top/api/r.yml"], &opts);
+    assert!(
+        matches!(&got, Err(GitError::Unfinished(text)) if *text == one),
+        "{got:?}"
+    );
+    let done = stage(&col, &[".", "top/api/r.yml", "./top/api/s.yml"], &opts).unwrap();
+    assert_eq!(done.repositories, [PathBuf::from("top/renamed")]);
+    let staged = sb.git(&col, &["diff", "--cached", "--name-status", "--no-renames"]);
+    assert_eq!(staged, "A\tnew.yml\nD\ttop/api/r.yml\nD\ttop/api/s.yml\n");
+}
+
+#[test]
+fn staging_around_a_submodule_moved_by_hand_stops() {
+    let sb = Sandbox::new();
+    let col = with_submodule_at(&sb, "p/d/sub");
+    edit(&sb, &col, &[("p/d/x.yml", Some("x\n"))]);
+    mv(&col, "p/d", "p/e");
+    for path in [".", "p"] {
+        assert_eq!(
+            not_staged(&sb, &col, path),
+            "Nothing was staged: the submodule p/d/sub is missing from its place, and its \
+             repository is in p/e/sub, which is left out. Going on would stage only that it is \
+             gone. Move it back to p/d/sub, then use git mv to move it. If it should go, stage it \
+             by its own name."
+        );
+    }
+    stage(&col, &["p/d/sub"], &sb.options()).unwrap();
+    let done = stage(&col, &["."], &sb.options()).unwrap();
+    assert_eq!(done.repositories, [PathBuf::from("p/e/sub")]);
+}
+
+/// Neither path alone has the old place and the new one, so what is staged is what was asked for.
+#[test]
+fn staging_only_one_of_the_places_goes_on() {
+    let sb = Sandbox::new();
+    let col = renamed(&sb, true);
+    write(&col, "other/new.yml", "n\n");
+    mv(&col, "renamed", "other/renamed");
+    let done = stage(&col, &["other"], &sb.options()).unwrap();
+    assert_eq!(done.repositories, [PathBuf::from("other/renamed")]);
+    let done = stage(&col, &["api"], &sb.options()).unwrap();
+    assert!(done.repositories.is_empty());
+    let staged = sb.git(&col, &["diff", "--cached", "--name-status", "--no-renames"]);
+    assert_eq!(staged, "D\tapi/r.yml\nA\tother/new.yml\n");
+}
+
+/// Without its list nobody could say which folders have to stay out.
+#[cfg(unix)]
+#[test]
+fn a_failed_list_stages_nothing() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    repository(&sb, &col, "own");
+    let (opts, _) = crate::git_sync::wrapped(&sb, "listing", "--exclude-standard", "exit 3", "");
+    let got = stage(&col, &["."], &opts);
+    assert!(matches!(got, Err(GitError::Failed { .. })), "{got:?}");
+    assert!(
+        sb.git(&col, &["diff", "--cached", "--name-only"])
+            .is_empty()
+    );
 }
 
 #[test]

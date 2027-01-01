@@ -17,8 +17,8 @@ use apinata_core::{
     CommitError, DiscardError, DotenvGit, DraftSnapshot, EnvOverlay, EnvVariable, GIT_TIMEOUT,
     GitError, GitOptions, GitState, GlobalEnvironments, IdentityScope, ItemPath, OpenError,
     PullRange, RequestKind, RuntimeVars, ScriptPhase, SecretName, SecretRenames, SecretStore,
-    StageState, WorkspaceFile, collection_status_with, commit, discard, ignore_dotenv, init_repo,
-    is_workspace_dir, set_identity, stage, undo_discard, unstage,
+    StageState, Staged, WorkspaceFile, collection_status_with, commit, discard, ignore_dotenv,
+    init_repo, is_workspace_dir, set_identity, stage, undo_discard, unstage,
 };
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 
@@ -685,10 +685,10 @@ pub enum GitWriteDone {
 }
 
 // How a stage ended, with the conflicted files it left out.
-fn staged_done(staged: Result<Vec<PathBuf>, apinata_core::GitError>) -> GitWriteDone {
+fn staged_done(staged: Result<Staged, GitError>) -> GitWriteDone {
     match staged {
-        Ok(left) if left.is_empty() => GitWriteDone::Done,
-        Ok(left) => GitWriteDone::LeftOut(left),
+        Ok(done) if done.conflicts.is_empty() => GitWriteDone::Done,
+        Ok(done) => GitWriteDone::LeftOut(done.conflicts),
         Err(e) => GitWriteDone::Failed(e.to_string()),
     }
 }
@@ -3096,7 +3096,7 @@ impl Workspace {
                     let staged = stage(&dir, &[Path::new(".")], &options);
                     // Also after a failed stage, which may have taken some of `kept` in by then.
                     let freed = unstage(&dir, &kept, &options);
-                    staged_done(staged.and_then(|left| freed.map(|()| left)))
+                    staged_done(staged.and_then(|done| freed.map(|()| done)))
                 }
                 GitWrite::Commit(message) => commit_done(&dir, &message, &options),
                 GitWrite::Init => init_repo(&dir, &options)

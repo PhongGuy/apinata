@@ -5,7 +5,7 @@ use std::path::{Component, Path};
 use std::{io, iter, slice};
 
 use super::dotenv::printed;
-use super::own_files::quoted;
+use super::own_files::{path_list, quoted};
 use super::settle::{full_id, rel_path, shown_list};
 use super::write::under_link;
 use super::{GitError, GitOptions, run, twins};
@@ -64,6 +64,7 @@ pub(super) fn add_all_but(
 }
 
 /// A file or submodule that git tracks and that is gone from the disk, its deletion not staged.
+#[derive(Clone)]
 pub(super) struct Missing {
     /// Git's own bytes, from the repository's top folder.
     pub(super) path: Vec<u8>,
@@ -399,41 +400,96 @@ impl Moved {
     /// say that sync goes on. To stage a submodule's new place is no way out: without its entry in
     /// `.gitmodules` nobody could fetch it.
     pub(super) fn held_text(&self) -> String {
+        let (gone, back) = (self.gone_text(), self.back_text());
+        if self.submodule {
+            return format!(
+                "The {gone}. Going on would remove it for your team, so nothing is sent. {back} If \
+                 your team should lose it, stage its deletion in Changes. Sync goes on by itself."
+            );
+        }
+        let (them, lose) = match self.paths.len() {
+            1 => (told(&self.paths[0]), "the file, stage its deletion"),
+            _ => ("them".to_owned(), "the files, stage their deletions"),
+        };
+        format!(
+            "{gone}, which is a git repository of its own and is not sent. Going on would delete \
+             {them} for your team, so nothing is sent. {back} If your team should lose {lose} in \
+             Changes. Sync goes on by itself."
+        )
+    }
+
+    /// Why nothing was staged, and every way out. No team may be involved.
+    pub(super) fn not_staged_text(&self) -> String {
+        let (gone, back) = (self.gone_text(), self.back_text());
+        if self.submodule {
+            return format!(
+                "Nothing was staged: the {gone}, which is left out. Going on would stage only that \
+                 it is gone. {back} If it should go, stage it by its own name."
+            );
+        }
+        let (they, go) = match self.paths.len() {
+            1 => ("it is", "the file should go, stage it"),
+            _ => ("they are", "the files should go, stage each of them"),
+        };
+        format!(
+            "Nothing was staged: {gone}, which is a git repository of its own and is left out. \
+             Going on would stage only that {they} gone. {back} If {go} by its own name."
+        )
+    }
+
+    /// What is missing and where it is now, without a dot at the end.
+    fn gone_text(&self) -> String {
         let folder = told(&self.folder);
         let path = told(&self.paths[0]);
         if self.submodule {
             return format!(
-                "The submodule {path} is missing from its place, and its repository is in {folder}. \
-                 Going on would remove it for your team, so nothing is sent. Move it back to {path}, \
-                 then use git mv to move it. If your team should lose it, stage its deletion in \
-                 Changes. Sync goes on by itself."
+                "submodule {path} is missing from its place, and its repository is in {folder}"
             );
         }
-        let (gone, them, lose) = match self.paths.len() - 1 {
-            0 => (
-                format!("{path} is missing from its place, and the same file is"),
-                path,
-                "the file, stage its deletion",
-            ),
+        match self.paths.len() - 1 {
+            0 => {
+                format!("{path} is missing from its place, and the same file is in {folder}")
+            }
             more => {
                 let files = if more == 1 { "file" } else { "files" };
-                (
-                    format!(
-                        "{path} and {more} more {files} are missing from their place, and the same \
-                         files are"
-                    ),
-                    "them".to_owned(),
-                    "the files, stage their deletions",
+                format!(
+                    "{path} and {more} more {files} are missing from their place, and the same \
+                     files are in {folder}"
                 )
             }
-        };
+        }
+    }
+
+    /// How to undo the move, or to make it one that git follows.
+    fn back_text(&self) -> String {
+        if self.submodule {
+            let path = told(&self.paths[0]);
+            return format!("Move it back to {path}, then use git mv to move it.");
+        }
+        let folder = told(&self.folder);
         format!(
-            "{gone} in {folder}, which is a git repository of its own and is not sent. Going on \
-             would delete {them} for your team, so nothing is sent. If you renamed the folder, \
-             rename it back, or move {folder}/.git to a folder outside your collection's git \
-             repository. If your team should lose {lose} in Changes. Sync goes on by itself."
+            "If you renamed the folder, rename it back, or move {folder}/.git to a folder outside \
+             your collection's git repository."
         )
     }
+}
+
+/// Says that `folders` were left out, to a member of a `team` or for a plain commit. `None`
+/// without any.
+pub fn own_repositories_text(folders: &[String], team: bool) -> Option<String> {
+    let sent = if team { " or sent to your team" } else { "" };
+    let list = path_list(folders);
+    Some(match folders.len() {
+        0 => return None,
+        1 => format!(
+            "{list} is a git repository of its own, so it is not committed{sent}. Your copy stays \
+             here. To add it on purpose, use git submodule add."
+        ),
+        _ => format!(
+            "{list} are git repositories of their own, so they are not committed{sent}. Your \
+             copies stay here. To add one on purpose, use git submodule add."
+        ),
+    })
 }
 
 /// Why a move of what `whose` has stops at the repository in the folder `path`, and what to do.

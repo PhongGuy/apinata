@@ -23,6 +23,7 @@ pub use diff::text_hunks;
 pub use dotenv::{DotenvGit, exclude_dotenv, ignore_dotenv};
 pub use init::{InitCheck, InitError, Initialized, init_check, init_repo};
 mod nested;
+pub use nested::own_repositories_text;
 mod own_files;
 pub(crate) use own_files::path_list;
 mod porcelain;
@@ -79,7 +80,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 pub use write::{
-    CommitError, CommitOutcome, IdentityScope, commit, conflict_refusal, conflicts_under,
+    CommitError, CommitOutcome, IdentityScope, Staged, commit, conflict_refusal, conflicts_under,
     set_identity, stage, unstage,
 };
 
