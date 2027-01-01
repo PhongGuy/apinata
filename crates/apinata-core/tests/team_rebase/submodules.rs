@@ -518,6 +518,48 @@ fn an_open_merge_keeps_the_teams_submodule() {
     assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[2]);
 }
 
+/// A rename stages the team's commit under a name that the branch never had.
+#[test]
+fn a_submodule_left_behind_and_renamed_keeps_the_teams_commit() {
+    let sb = Sandbox::new();
+    let (col, ids) = shared_submodule(&sb, "sub");
+    team_moves(&sb, "sub", &ids[2]);
+    pull_by_hand(&sb, 6000, &col);
+    sb.git(&col, &["mv", "sub", "renamed"]);
+    save(&sb, 5000, &col);
+    assert_eq!(rev(&sb, &col, "HEAD:renamed"), ids[2]);
+    assert_eq!(rev(&sb, &col.join("renamed"), "HEAD"), ids[1]);
+}
+
+/// What its old name had tells that I moved it. With two that it may have been, nothing does.
+#[test]
+fn a_submodule_i_moved_and_renamed_is_committed_if_its_old_name_is_clear() {
+    for clear in [true, false] {
+        let sb = Sandbox::new();
+        let (col, ids) = shared_submodule(&sb, "sub");
+        let lib = sb.path().join("lib");
+        let add = [
+            "-c",
+            ALLOW,
+            "submodule",
+            "add",
+            "-q",
+            lib.to_str().unwrap(),
+            "two",
+        ];
+        sb.git_ago(7500, &col, &add);
+        // Only at the same commit can it be taken for the other.
+        checkout(&sb, 7400, &col.join("two"), &ids[if clear { 0 } else { 1 }]);
+        sb.git_ago(7000, &col, &["commit", "-q", "-a", "-m", "another"]);
+        checkout(&sb, 6000, &col.join("sub"), &ids[2]);
+        sb.git(&col, &["mv", "sub", "renamed"]);
+        sb.git(&col, &["rm", "-q", "-f", "two"]);
+        save(&sb, 5000, &col);
+        let want = &ids[if clear { 2 } else { 1 }];
+        assert_eq!(rev(&sb, &col, "HEAD:renamed"), *want, "clear: {clear}");
+    }
+}
+
 /// Nobody else can have put it there, whether or not the branch has a commit yet.
 #[test]
 fn a_submodule_i_added_is_committed_at_the_tag_i_chose() {

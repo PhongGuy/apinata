@@ -116,9 +116,7 @@ pub(crate) fn commit_all_naming(
 fn notes(top: &Path, look: &Look, made: bool, opts: &GitOptions) -> SubmoduleNotes {
     let plain = |path: &Vec<u8>| nested::plain(path);
     let behind = match made {
-        // The commit stands, so a failed look is no error. Any of them may be behind then.
-        true => submodules::behind(top, &look.moved, opts)
-            .unwrap_or_else(|_| look.moved.iter().map(|one| plain(&one.path)).collect()),
+        true => submodules::behind(top, &look.moved, opts),
         false => Vec::new(),
     };
     let left_out: Vec<String> = look.left.iter().map(plain).collect();

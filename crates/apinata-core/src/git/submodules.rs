@@ -174,10 +174,29 @@ pub(super) fn look(
     let never: Vec<bool> = (differ.iter().zip(shows))
         .map(|(one, shows)| shows && history.of(&one.path).iter().all(|(had, _)| had.is_none()))
         .collect();
-    let by_hand = never.contains(&true) && by_hand(top, &mut history, options)?;
+    let (mut lost, mut alone) = (Vec::new(), false);
+    if never.contains(&true) {
+        let tree = full_id(top, "HEAD^{tree}", options)?;
+        if let Some(tree) = &tree {
+            lost = lost_since(top, tree, options)?;
+        }
+        if lost.is_empty() {
+            alone = by_hand(top, tree.as_deref(), &mut history, options)?;
+        } else {
+            let paths: Vec<&[u8]> = lost.iter().map(|old| old.path.as_slice()).collect();
+            history.read(&paths, top, options)?;
+        }
+    }
     for ((mut one, own), never) in differ.into_iter().zip(logs).zip(never) {
-        if chosen(&own, &history.of(&one.path), &one.index, by_hand, now) {
-            one.new = never;
+        // After a rename what the branch had is under the old name.
+        let old = if never {
+            old_name(&lost, &one.index)
+        } else {
+            None
+        };
+        let had = history.of(old.unwrap_or(&one.path));
+        if chosen(&own, &had, &one.index, alone, now) {
+            one.new = never && old.is_none();
             look.moved.push(one);
         } else {
             look.left.push(one.path);
@@ -197,11 +216,7 @@ impl Look {
 }
 
 /// Those of `moved` whose commit doesn't contain the one the index had, or can't be compared.
-pub(super) fn behind(
-    top: &Path,
-    moved: &[Moved],
-    options: &GitOptions,
-) -> Result<Vec<String>, GitError> {
+pub(super) fn behind(top: &Path, moved: &[Moved], options: &GitOptions) -> Vec<String> {
     let mut behind = Vec::new();
     // One that the branch never had lacks no update of the team's.
     for one in moved.iter().filter(|one| !one.new) {
@@ -210,7 +225,8 @@ pub(super) fn behind(
                 let ask = ["merge-base", "--is-ancestor", &one.index, "HEAD"];
                 let mut args = vec![dir];
                 args.extend(ask.map(OsString::from));
-                run::git(&args, top, options)?.status.success()
+                // The commit stands by now, so a call that fails only names it.
+                run::git(&args, top, options).is_ok_and(|out| out.status.success())
             }
             None => false,
         };
@@ -218,7 +234,7 @@ pub(super) fn behind(
             behind.push(String::from_utf8_lossy(&one.path).into_owned());
         }
     }
-    Ok(behind)
+    behind
 }
 
 /// Lists the named submodules at another commit, deleted or replaced, whatever the settings hide.
@@ -374,6 +390,21 @@ fn git_dir(path: &[u8]) -> Option<OsString> {
     Some(option)
 }
 
+/// A submodule that HEAD has where the index has none.
+struct Lost {
+    path: Vec<u8>,
+    id: String,
+}
+
+/// The one of `lost` that can have been renamed to a submodule at the commit `index`.
+fn old_name<'a>(lost: &'a [Lost], index: &str) -> Option<&'a [u8]> {
+    let mut same = lost.iter().filter(|old| old.id == index);
+    match (same.next(), same.next()) {
+        (Some(old), None) => Some(&old.path),
+        _ => None,
+    }
+}
+
 /// The branch's log as trees, and the submodules' commits by tree and path.
 #[derive(Default)]
 struct History {
@@ -390,6 +421,33 @@ impl History {
             .map(|entry| (had(entry).map(String::as_str), entry.at))
             .collect()
     }
+
+    /// Adds what each tree has at `paths`. Forgets everything when git can't read all of it.
+    fn read(&mut self, paths: &[&[u8]], top: &Path, options: &GitOptions) -> Result<(), GitError> {
+        let trees: BTreeSet<&str> = self.entries.iter().map(|entry| entry.id.as_str()).collect();
+        if trees.is_empty() {
+            return Ok(());
+        }
+        let mut input = String::new();
+        for tree in trees {
+            let empty = match tree.len() {
+                64 => EMPTY_TREE_SHA256,
+                _ => EMPTY_TREE,
+            };
+            input.push_str(&format!("{empty} {tree}\n"));
+        }
+        for part in paths.chunks(NAMES) {
+            let args = with_names(&COMPARE, part.iter().copied())?;
+            let out = run::git_input(&args, input.clone().into_bytes(), top, options)?;
+            // Git passes over a tree that it lacks, as in a partial clone, and only complains.
+            if !out.status.success() || !out.stderr.is_empty() {
+                *self = History::default();
+                return Ok(());
+            }
+            self.commits.extend(commits(&out.stdout)?);
+        }
+        Ok(())
+    }
 }
 
 /// What the branch had for the `moved` submodules as far back as a move counts. Empty when git
@@ -405,39 +463,24 @@ fn history(
     let young = |entry: &Entry| now.saturating_sub(entry.at) <= KEPT;
     let count = entries.iter().rposition(young).map_or(0, |last| last + 1);
     entries.truncate(count + 1);
-    if entries.is_empty() {
-        return Ok(History::default());
-    }
-    let trees: BTreeSet<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
-    let mut input = String::new();
-    for tree in trees {
-        let empty = match tree.len() {
-            64 => EMPTY_TREE_SHA256,
-            _ => EMPTY_TREE,
-        };
-        input.push_str(&format!("{empty} {tree}\n"));
-    }
-    let mut found = HashMap::new();
-    for part in moved.chunks(NAMES) {
-        let args = with_names(&COMPARE, part.iter().map(|one| one.path.as_slice()))?;
-        let out = run::git_input(&args, input.clone().into_bytes(), top, options)?;
-        // Git passes over a tree that it lacks, as in a partial clone, and only complains about it.
-        if !out.status.success() || !out.stderr.is_empty() {
-            return Ok(History::default());
-        }
-        found.extend(commits(&out.stdout)?);
-    }
-    Ok(History {
+    let mut history = History {
         entries,
-        commits: found,
-    })
+        commits: HashMap::new(),
+    };
+    let paths: Vec<&[u8]> = moved.iter().map(|one| one.path.as_slice()).collect();
+    history.read(&paths, top, options)?;
+    Ok(history)
 }
 
-/// Whether only the person can have added a submodule that no entry has: HEAD is the newest entry and
-/// nothing is open that stages other people's work. Gives a branch without a commit or a log its
-/// one empty entry, if the repository has no ref at all.
-fn by_hand(top: &Path, history: &mut History, options: &GitOptions) -> Result<bool, GitError> {
-    let tree = full_id(top, "HEAD^{tree}", options)?;
+/// Whether only the person can have added a submodule that no entry has: HEAD, whose tree is `tree`,
+/// is the newest entry and nothing is open that stages other people's work. Gives a branch without a
+/// commit or a log its one empty entry, if the repository has no ref at all.
+fn by_hand(
+    top: &Path,
+    tree: Option<&str>,
+    history: &mut History,
+    options: &GitOptions,
+) -> Result<bool, GitError> {
     let paths = run::git_paths(top, options, &STATE).unwrap_or_default();
     // What can't be looked up may be there.
     let there = |path: &PathBuf| !matches!(path.try_exists(), Ok(false));
@@ -461,6 +504,39 @@ fn by_hand(top: &Path, history: &mut History, options: &GitOptions) -> Result<bo
     let id = EMPTY_TREE.to_owned();
     history.entries = vec![Entry { id, at: 0 }];
     Ok(true)
+}
+
+/// Lists what the index has other than the tree named after it.
+const STAGED: [&str; 7] = [
+    "diff-index",
+    "--cached",
+    "--raw",
+    "-z",
+    "--no-abbrev",
+    "--no-renames",
+    "--ignore-submodules=none",
+];
+
+/// The submodules that HEAD's `tree` has and the index lacks. A rename stages the team's commit
+/// under its new name, which the branch never had either.
+fn lost_since(top: &Path, tree: &str, options: &GitOptions) -> Result<Vec<Lost>, GitError> {
+    let args = [&STAGED[..], &[tree, "--"]].concat();
+    let listed = printed(&args, top, options)?;
+    let (mut lost, mut rest) = (Vec::new(), listed.as_slice());
+    while !rest.is_empty() {
+        // `:<old mode> <new mode> <old id> <new id> <letter>`, then the path.
+        let meta = field(&mut rest).ok_or_else(unknown)?;
+        let path = field(&mut rest).ok_or_else(unknown)?.to_vec();
+        let parts: Vec<&[u8]> = meta.split(|&b| b == b' ').collect();
+        let &[old, new, id, _, _] = parts.as_slice() else {
+            return Err(unknown());
+        };
+        if old == b":160000" && new != b"160000" {
+            let id = String::from_utf8_lossy(id).into_owned();
+            lost.push(Lost { path, id });
+        }
+    }
+    Ok(lost)
 }
 
 /// Takes the output of `diff-tree --stdin -z` apart.
@@ -496,7 +572,7 @@ fn commits(out: &[u8]) -> Result<HashMap<(String, Vec<u8>), String>, GitError> {
 #[cfg(test)]
 mod tests {
     use super::super::testbed::Bed;
-    use super::{Entry, KEPT, chosen, commits, differing, look, team_tips};
+    use super::{Entry, KEPT, Moved, behind, chosen, commits, differing, look, team_tips};
 
     /// Ids and times, newest first.
     type Log<'a> = &'a [(&'a str, u64)];
@@ -646,6 +722,20 @@ mod tests {
         );
         assert_eq!((at("t2", b"a"), at("t3", b"a")), (None, Some(C.into())));
         assert_eq!(at("t3", b"b"), None, "a file");
+    }
+
+    /// The commit stands by then, so an answer that can't be had is no error.
+    #[test]
+    fn what_cannot_be_compared_is_named_unless_it_is_new() {
+        let bed = Bed::new();
+        let nowhere = bed.opts.clone().env("PATH", bed.dir().join("none"));
+        let moved = [("old", false), ("added", true)].map(|(path, new)| Moved {
+            path: path.into(),
+            index: I.into(),
+            here: C.into(),
+            new,
+        });
+        assert_eq!(behind(&bed.root, &moved, &nowhere), ["old"]);
     }
 
     /// With the logs switched off, a branch without a commit looks the same whether the repository
