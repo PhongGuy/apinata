@@ -1036,6 +1036,73 @@ fn stage_all_leaves_a_repository_out_and_its_name_takes_it() {
     );
 }
 
+/// Given a path in a repository, git looks into it and no longer lists it as one.
+#[test]
+fn a_path_in_a_repository_does_not_take_it_along_with_a_folder_above() {
+    for beside in [true, false] {
+        for with_commit in [true, false] {
+            let sb = Sandbox::new();
+            let col = base_with(&sb, &[]);
+            let own = repository(&sb, &col, "deep/own");
+            if !with_commit {
+                fs::remove_dir_all(own.join(".git")).unwrap();
+                sb.git(&own, &["init", "-q"]);
+            }
+            write(&col, "deep/new.yml", "n\n");
+            let mut want = vec!["deep/own"];
+            if beside {
+                repository(&sb, &col, "deep/other");
+                want.insert(0, "deep/other");
+            }
+            let opts = sb.options();
+            for folder in [".", "deep"] {
+                for given in [[folder, "deep/own/n.yml"], ["deep/own/n.yml", folder]] {
+                    let done = stage(&col, &given, &opts).unwrap();
+                    assert_eq!(done.repositories, paths(&want), "{given:?}");
+                    assert_eq!(staged(&sb, &col), ["deep/new.yml"], "{given:?}");
+                    sb.git(&col, &["reset", "-q"]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn its_name_takes_a_repository_beside_a_folder_above_and_a_path_in_it() {
+    for other in [&["other"][..], &[]] {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[]);
+        for folder in other {
+            repository(&sb, &col, folder);
+        }
+        repository(&sb, &col, "own");
+        for given in [
+            &[".", "own"][..],
+            &["own", "."],
+            &[".", "own/n.yml", "own"],
+            &["own", "own/n.yml", "."],
+        ] {
+            let done = stage(&col, given, &sb.options()).unwrap();
+            assert_eq!(done.repositories, paths(other), "{given:?}");
+            assert_eq!(staged(&sb, &col), ["own"], "{given:?}");
+            let entry = sb.git(&col, &["ls-files", "-s", "own"]);
+            assert!(entry.starts_with("160000 "), "{given:?}: {entry}");
+            sb.git(&col, &["reset", "-q"]);
+        }
+    }
+}
+
+#[test]
+fn a_wrong_path_in_a_repository_is_refused_before_anything_is_staged() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    repository(&sb, &col, "own");
+    write(&col, "new.yml", "n\n");
+    let got = stage(&col, &[".", "own/typo.yml"], &sb.options());
+    assert!(got.is_err(), "{got:?}");
+    assert_eq!(staged(&sb, &col), [""; 0]);
+}
+
 #[test]
 fn a_conflict_and_a_repository_are_named_apart() {
     let sb = Sandbox::new();

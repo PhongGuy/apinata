@@ -308,10 +308,10 @@ fn a_staged_deletion_is_sent() {
     assert_eq!(text(&col, "moved/s.yml"), "s\n");
 }
 
-/// What staging `path` says as it stops. It staged and moved nothing.
-fn not_staged(sb: &Sandbox, col: &Path, path: &str) -> String {
+/// What staging `paths` says as it stops. It staged and moved nothing.
+fn not_staged(sb: &Sandbox, col: &Path, paths: &[&str]) -> String {
     let before = state(sb, col);
-    let got = stage(col, &[path], &sb.options());
+    let got = stage(col, paths, &sb.options());
     assert_eq!(state(sb, col), before);
     match got {
         Err(GitError::Unfinished(text)) => text,
@@ -338,10 +338,10 @@ fn staging_a_folder_around_both_places_stops() {
                    collection's git repository. If the files should go, stage each of them by its \
                    own name.";
     for path in [".", "top", "./top/"] {
-        assert_eq!(not_staged(&sb, &col, path), several, "{path}");
+        assert_eq!(not_staged(&sb, &col, &[path]), several, "{path}");
     }
     // The names in the text start at the repository's top folder.
-    assert_eq!(not_staged(&sb, &col.join("top"), "."), several);
+    assert_eq!(not_staged(&sb, &col.join("top"), &["."]), several);
     // A file that is named is meant, and the other one still stops it.
     let opts = sb.options();
     let one = several
@@ -367,6 +367,27 @@ fn staging_a_folder_around_both_places_stops() {
 }
 
 #[test]
+fn a_path_in_the_moved_folder_does_not_hide_it() {
+    for beside in [false, true] {
+        let sb = Sandbox::new();
+        let col = renamed(&sb, true);
+        if beside {
+            repository(&sb, &col, "other");
+        }
+        for given in [[".", "renamed/r.yml"], ["renamed/r.yml", "."]] {
+            assert_eq!(
+                not_staged(&sb, &col, &given),
+                "Nothing was staged: api/r.yml is missing from its place, and the same file is in \
+                 renamed, which is a git repository of its own and is left out. Going on would \
+                 stage only that it is gone. If you renamed the folder, rename it back, or move \
+                 renamed/.git to a folder outside your collection's git repository. If the file \
+                 should go, stage it by its own name."
+            );
+        }
+    }
+}
+
+#[test]
 fn staging_around_a_submodule_moved_by_hand_stops() {
     let sb = Sandbox::new();
     let col = with_submodule_at(&sb, "p/d/sub");
@@ -374,7 +395,7 @@ fn staging_around_a_submodule_moved_by_hand_stops() {
     mv(&col, "p/d", "p/e");
     for path in [".", "p"] {
         assert_eq!(
-            not_staged(&sb, &col, path),
+            not_staged(&sb, &col, &[path]),
             "Nothing was staged: the submodule p/d/sub is missing from its place, and its \
              repository is in p/e/sub, which is left out. Going on would stage only that it is \
              gone. Move it back to p/d/sub, then use git mv to move it. If it should go, stage it \

@@ -366,6 +366,13 @@ fn os_path(name: &[u8]) -> PathBuf {
     path
 }
 
+/// Whether `spec` lies in one of `folders`, and is not that folder itself.
+fn below(spec: &OsString, folders: &[PathBuf]) -> bool {
+    let spec = plain(Path::new(spec));
+    let mut folders = folders.iter();
+    folders.any(|folder| spec != *folder && spec.starts_with(folder))
+}
+
 /// `specs` split into the folders that hold a file of `left`, and the rest.
 fn split_wide(specs: Vec<OsString>, left: &[PathBuf]) -> (Vec<OsString>, Vec<OsString>) {
     specs.into_iter().partition(|spec| {
@@ -447,7 +454,8 @@ fn run_listed(
 /// Leaves out the unmerged files and the untracked repositories that a folder among `paths` holds,
 /// and returns them. A path that names one exactly stages it, which tells git that the file is
 /// resolved. `Unfinished`, with nothing staged, when one folder among `paths` holds such a
-/// repository and a tracked path that is missing while the repository has the same.
+/// repository and a tracked path that is missing while the repository has the same. When something
+/// is left out and git fails on a file, part of the paths may be staged.
 pub fn stage(
     root: &Path,
     paths: &[impl AsRef<Path>],
@@ -515,7 +523,10 @@ pub fn stage(
             "--",
         ];
         let mut args: Vec<OsString> = walk.into_iter().map(OsString::from).collect();
-        args.extend(specs.iter().cloned());
+        // Given a path in a repository, git lists the repository no more, also for a folder above.
+        let asked: Vec<PathBuf> = specs.iter().map(|spec| plain(Path::new(spec))).collect();
+        let widest = specs.iter().filter(|spec| !below(spec, &asked));
+        args.extend(widest.cloned());
         let listed = run::git(&args, root, options)?;
         // Without the list nobody knows which folders have to stay out.
         if !listed.status.success() {
@@ -523,6 +534,9 @@ pub fn stage(
         }
         let given: Vec<PathBuf> = paths.iter().map(|p| plain(p.as_ref())).collect();
         let mut repositories = nested::repositories(&listed.stdout);
+        let folders: Vec<PathBuf> = repositories.iter().map(|name| os_path(name)).collect();
+        let (inside, specs): (Vec<OsString>, Vec<OsString>) =
+            specs.into_iter().partition(|spec| below(spec, &folders));
         repositories.retain(|folder| !given.contains(&os_path(folder)));
         repositories.sort();
         repositories.dedup();
@@ -539,6 +553,9 @@ pub fn stage(
             root,
             options,
         )?;
+        // Alone these stage nothing and a wrong one is refused. Beside the repository's own name git
+        // could pass that over.
+        run_listed(&["add", "-A"], &inside, root, options)?;
         let left = [&done.conflicts[..], &done.repositories].concat();
         if left.is_empty() {
             let mut args: Vec<OsString> = vec!["add".into(), "-A".into(), "--".into()];
