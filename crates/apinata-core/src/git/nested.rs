@@ -9,6 +9,7 @@ use super::own_files::{path_list, quoted};
 use super::settle::{full_id, rel_path, shown_list};
 use super::write::under_link;
 use super::{GitError, GitOptions, run, twins};
+use crate::shell_word::shell_word;
 
 /// The folders in what `ls-files --others -z` printed that are repositories of their own, as git
 /// printed them. Only their names end in `/`.
@@ -407,9 +408,10 @@ impl Moved {
     pub(super) fn held_text(&self) -> String {
         let (gone, back) = (self.gone_text(), self.back_text());
         if self.submodule {
+            let remove = self.remove_text();
             return format!(
                 "The {gone}. Going on would remove it for your team, so nothing is sent. {back} If \
-                 your team should lose it, stage its deletion in Changes. Sync goes on by itself."
+                 your team should lose it, {remove} Sync goes on by itself."
             );
         }
         let (them, lose) = match self.paths.len() {
@@ -423,13 +425,21 @@ impl Moved {
         )
     }
 
-    /// Why nothing was staged, and every way out. No team may be involved.
-    pub(super) fn not_staged_text(&self) -> String {
-        let (gone, back) = (self.gone_text(), self.back_text());
+    /// Why nothing was staged, and every way out. No team may be involved. Paths are named as the
+    /// collection at git's `prefix` has them, so that they can be staged as they are written.
+    pub(super) fn not_staged_text(&self, prefix: &[u8]) -> String {
+        let inside = |path: &Vec<u8>| path.strip_prefix(prefix).unwrap_or(path).to_vec();
+        let seen = Moved {
+            paths: self.paths.iter().map(inside).collect(),
+            submodule: self.submodule,
+            folder: inside(&self.folder),
+        };
+        let (gone, back) = (seen.gone_text(), seen.back_text());
         if self.submodule {
+            let remove = self.remove_text();
             return format!(
                 "Nothing was staged: the {gone}, which is left out. Going on would stage only that \
-                 it is gone. {back} If it should go, stage it by its own name."
+                 it is gone. {back} If it should go, {remove} Then try again."
             );
         }
         let (they, go) = match self.paths.len() {
@@ -463,6 +473,16 @@ impl Moved {
                 )
             }
         }
+    }
+
+    /// How to take the missing submodule out of git. Changes lists no submodules, so it is a command,
+    /// and git refuses that while `.gitmodules` has changes that aren't staged.
+    fn remove_text(&self) -> String {
+        let path = shell_word(&told(&self.paths[0]));
+        format!(
+            "run git rm --cached {path} in the top folder of your collection's git repository. If \
+             git asks you to stage .gitmodules, do that first."
+        )
     }
 
     /// How to undo the move, or to make it one that git follows.

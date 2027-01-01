@@ -981,10 +981,10 @@ fn commit_all_stops_when_a_repository_holds_a_missing_file() {
         assert_eq!(stdout(&out), "");
         assert_eq!(
             stderr(&out),
-            "error: Nothing was staged: col/api/r.yml is missing from its place, and the same \
-             file is in col/renamed, which is a git repository of its own and is left out. Going \
+            "error: Nothing was staged: api/r.yml is missing from its place, and the same \
+             file is in renamed, which is a git repository of its own and is left out. Going \
              on would stage only that it is gone. If you renamed the folder, rename it back, or \
-             move col/renamed/.git to a folder outside your collection's git repository. Either \
+             move renamed/.git to a folder outside your collection's git repository. Either \
              way, everything in the folder is part of the next commit, so first move out what \
              should stay yours. If the file should go, stage it by its own name.\n"
         );

@@ -8,7 +8,7 @@ use super::*;
 
 use std::collections::BTreeMap;
 
-use apinata_core::{CommitError, GitError, commit_all, stage};
+use apinata_core::{CommitError, GitError, commit_all, shell_word, stage};
 
 /// What the commit of everything says as it stops. It staged, committed and moved nothing.
 fn told(sb: &Sandbox, col: &Path) -> String {
@@ -54,11 +54,13 @@ fn one_file(path: &str, folder: &str) -> String {
 }
 
 fn submodule(path: &str, folder: &str) -> String {
+    let word = shell_word(path);
     format!(
         "The submodule {path} is missing from its place, and its repository is in {folder}. Going on \
          would remove it for your team, so nothing is sent. Move it back to {path}, then use git mv \
-         to move it. If your team should lose it, stage its deletion in Changes. Sync goes on by \
-         itself."
+         to move it. If your team should lose it, run git rm --cached {word} in the top folder of \
+         your collection's git repository. If git asks you to stage .gitmodules, do that first. Sync \
+         goes on by itself."
     )
 }
 
@@ -344,8 +346,9 @@ fn staging_a_folder_around_both_places_stops() {
     for path in [".", "top", "./top/"] {
         assert_eq!(not_staged(&sb, &col, &[path]), several, "{path}");
     }
-    // The names in the text start at the repository's top folder.
-    assert_eq!(not_staged(&sb, &col.join("top"), &["."]), several);
+    // The names in the text start at the collection, here `top`.
+    let inside = several.replace("top/", "");
+    assert_eq!(not_staged(&sb, &col.join("top"), &["."]), inside);
     // A file that is named is meant, and the other one still stops it.
     let opts = sb.options();
     let one = several
@@ -403,13 +406,91 @@ fn staging_around_a_submodule_moved_by_hand_stops() {
             not_staged(&sb, &col, &[path]),
             "Nothing was staged: the submodule p/d/sub is missing from its place, and its \
              repository is in p/e/sub, which is left out. Going on would stage only that it is \
-             gone. Move it back to p/d/sub, then use git mv to move it. If it should go, stage it \
-             by its own name."
+             gone. Move it back to p/d/sub, then use git mv to move it. If it should go, run git rm \
+             --cached p/d/sub in the top folder of your collection's git repository. If git asks \
+             you to stage .gitmodules, do that first. Then try again."
         );
     }
-    stage(&col, &["p/d/sub"], &sb.options()).unwrap();
+    sb.git(&col, &["rm", "-q", "--cached", "p/d/sub"]);
     let done = stage(&col, &["."], &sb.options()).unwrap();
     assert_eq!(done.repositories, [PathBuf::from("p/e/sub")]);
+}
+
+/// Runs the command that `text` names, as a person who pastes it into a shell in `top`.
+#[cfg(unix)]
+fn run_named(sb: &Sandbox, top: &Path, text: &str) -> bool {
+    let (_, rest) = text.split_once("run git ").expect("a command");
+    let (command, _) = rest.split_once(" in the top folder").expect("its end");
+    let mut sh = std::process::Command::new("sh");
+    sh.args(["-c", &format!("git {command}")]).current_dir(top);
+    sh.envs(sb.env()).output().unwrap().status.success()
+}
+
+/// With a changed `.gitmodules` git first wants that staged, as the text says.
+#[cfg(unix)]
+#[test]
+fn the_command_for_a_moved_submodule_lets_the_commit_go_on() {
+    for path in ["d/sub", "d/it's mine"] {
+        for changed in [false, true] {
+            let sb = Sandbox::new();
+            let col = with_submodule_at(&sb, path);
+            mv(&col, "d", "e");
+            if changed {
+                write(&col, ".gitmodules", "");
+            }
+            let now = path.replace("d/", "e/");
+            let text = told(&sb, &col);
+            assert_eq!(text, submodule(path, &now));
+            if changed {
+                assert!(!run_named(&sb, &col, &text));
+                sb.git(&col, &["add", ".gitmodules"]);
+            }
+            assert!(run_named(&sb, &col, &text), "{text}");
+            assert!(commits(&sb, &col));
+            assert!(!has(&sb, &col, path) && !has(&sb, &col, &now));
+            assert_eq!(self::text(&col, &format!("{now}/s.yml")), "s\n");
+        }
+    }
+}
+
+/// A person types the names as the collection shows them; only the command for the repository's
+/// top folder needs the whole path.
+#[cfg(unix)]
+#[test]
+fn a_collection_in_a_subfolder_names_its_own_paths() {
+    let sb = Sandbox::new();
+    let top = base_with(&sb, &[("col/api/r.yml", Some("r\n"))]);
+    let col = top.join("col");
+    own_git(&sb, &top, "col/api", true);
+    mv(&col, "api", "renamed");
+    let text = not_staged(&sb, &col, &["."]);
+    let start = "Nothing was staged: api/r.yml is missing from its place, and the same file is in \
+                 renamed, which is";
+    assert!(text.starts_with(start), "{text}");
+    assert!(text.contains("or move renamed/.git to"), "{text}");
+    assert!(!text.contains("col/"), "{text}");
+    // The commit that sync makes is about the whole repository.
+    assert_eq!(told(&sb, &top), one_file("col/api/r.yml", "col/renamed"));
+    stage(&col, &["api/r.yml"], &sb.options()).unwrap();
+    let done = stage(&col, &["."], &sb.options()).unwrap();
+    assert_eq!(done.repositories, [PathBuf::from("renamed")]);
+
+    let sb = Sandbox::new();
+    let top = with_submodule_at(&sb, "col/d/sub");
+    let col = top.join("col");
+    mv(&col, "d", "e");
+    let text = not_staged(&sb, &col, &["."]);
+    let start = "Nothing was staged: the submodule d/sub is missing from its place, and its \
+                 repository is in e/sub,";
+    assert!(text.starts_with(start), "{text}");
+    assert!(text.contains("Move it back to d/sub,"), "{text}");
+    assert!(
+        text.contains("git rm --cached col/d/sub in the top folder"),
+        "{text}"
+    );
+    assert!(run_named(&sb, &top, &text));
+    let done = stage(&col, &["."], &sb.options()).unwrap();
+    assert_eq!(done.repositories, [PathBuf::from("e/sub")]);
 }
 
 /// Neither path alone has the old place and the new one, so what is staged is what was asked for.

@@ -603,7 +603,7 @@ fn refuse_moved(
         let mut missing = missing.clone();
         missing.retain(|gone| here(&gone.path).is_some_and(|path| path.starts_with(folder)));
         if let Some(moved) = nested::moved_into(&missing, &repositories, &top, options)? {
-            return Err(GitError::Unfinished(moved.not_staged_text()));
+            return Err(GitError::Unfinished(moved.not_staged_text(prefix)));
         }
     }
     Ok(())

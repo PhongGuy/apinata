@@ -3359,8 +3359,11 @@ delete it for your team. If you renamed a folder, rename it back, or move its `.
 to a folder outside your collection's git repository. Either way, everything in the
 folder is then sent to your team, so first move out what should stay yours. If you
 moved files into a repository of your own, move them back and leave its `.git` alone.
-Move a submodule back, then use `git mv` to move it. If your team should lose the files
-or the submodule, stage the deletion in Changes.
+Move a submodule back, then use `git mv` to move it. If your team should lose the files,
+stage the deletion in Changes. Changes lists no submodules: if your team should lose one,
+run `git rm --cached` with its old path in the top folder of your collection's git
+repository. If git asks you to stage `.gitmodules`, do that first. Sync then goes on by
+itself.
 
 When the server refuses a push, the dialog says "The server refused the push"
 and lists each finding with its file and git ref; when it found secrets, it says
