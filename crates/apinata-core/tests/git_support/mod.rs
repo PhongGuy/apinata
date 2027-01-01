@@ -189,6 +189,77 @@ impl Sandbox {
         self.git(&work, &["push", "-q", "origin", "feature"]);
         bare
     }
+
+    /// The date for git `ago` seconds before the tests began. All are counted from that one moment, so
+    /// two of them stay equally far apart however long a test takes.
+    pub fn date(&self, ago: u64) -> String {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        static BEGAN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        let now = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        };
+        format!("{} +0000", BEGAN.get_or_init(now) - ago)
+    }
+
+    /// [`Sandbox::git`], `ago` seconds before the tests began.
+    pub fn git_ago(&self, ago: u64, cwd: &Path, args: &[&str]) -> String {
+        let mut cmd = self.command(cwd, args);
+        cmd.env("GIT_AUTHOR_DATE", self.date(ago));
+        cmd.env("GIT_COMMITTER_DATE", self.date(ago));
+        let out = cmd.output().expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).expect("utf-8 stdout")
+    }
+
+    /// [`Sandbox::options`], `ago` seconds before the tests began.
+    pub fn options_ago(&self, ago: u64) -> GitOptions {
+        let options = self.options().env("GIT_AUTHOR_DATE", self.date(ago));
+        options.env("GIT_COMMITTER_DATE", self.date(ago))
+    }
+
+    /// A new repository `lib` with that many commits, and their ids, oldest first.
+    pub fn lib(&self, commits: usize) -> (PathBuf, Vec<String>) {
+        let lib = self.repo("lib");
+        let ids = (0..commits).map(|n| {
+            write(&lib, "s.yml", &format!("{n}\n"));
+            self.commit_all(&lib, "lib");
+            self.git(&lib, &["rev-parse", "HEAD"]).trim().to_owned()
+        });
+        let ids = ids.collect();
+        (lib, ids)
+    }
+
+    /// Gives the repository `top` a submodule at `rel` that the branch has moved past, as after a
+    /// teammate's update. Returns its commits: the folder is at the first, the branch at the second.
+    /// The latest entry in any log is 6000 seconds old. Call it while nothing is staged.
+    pub fn left_behind_submodule(&self, top: &Path, rel: &str) -> Vec<String> {
+        let (lib, ids) = self.lib(3);
+        let allow = "protocol.file.allow=always";
+        let add = [
+            "-c",
+            allow,
+            "submodule",
+            "add",
+            "-q",
+            lib.to_str().unwrap(),
+            rel,
+        ];
+        self.git_ago(9000, top, &add);
+        self.git_ago(9000, &top.join(rel), &["checkout", "-q", &ids[0]]);
+        self.git_ago(8000, top, &["add", rel]);
+        self.git_ago(8000, top, &["commit", "-q", "-m", "add a submodule"]);
+        let entry = format!("160000,{},{rel}", ids[1]);
+        self.git_ago(6000, top, &["update-index", "--cacheinfo", &entry]);
+        self.git_ago(6000, top, &["commit", "-q", "-m", "their update"]);
+        ids
+    }
 }
 
 /// `bin` first, then the process `PATH`, for `GitOptions::env("PATH", ..)`.

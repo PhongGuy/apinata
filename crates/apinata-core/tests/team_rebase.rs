@@ -13,6 +13,7 @@ pub mod moved_away;
 pub mod nested;
 mod own_files;
 mod replay;
+pub mod submodules;
 
 use crate::git_branch::cloned;
 use crate::git_support::{Sandbox, write};
