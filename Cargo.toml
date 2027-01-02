@@ -143,7 +143,7 @@ notify-debouncer-full = "=0.8.0"
 # no longer maintained. Exact, since restore on Linux and Windows finds the item again through its
 # `os_limited` listing.
 trash = "=5.4.2"
-rmcp = { version = "=3.16.0", default-features = false }
+rmcp = { version = "=3.17.1", default-features = false }
 process-wrap = { version = "=11.1.0", default-features = false }
 schemars = "1"
 minisign-verify = "=0.3.2"
