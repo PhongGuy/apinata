@@ -48,7 +48,7 @@ impl Discarded {
     }
 }
 
-/// Why [`discard`] or [`undo_discard`] did nothing.
+/// Why [`discard`] or [`undo_discard`] did nothing, or stopped.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum DiscardError {
@@ -61,20 +61,24 @@ pub enum DiscardError {
     /// The file is not in the last commit, so without a trash it would be deleted for good.
     #[error("{} is not in the last commit and there is no trash to keep it in", .0.display())]
     NeedsTrash(PathBuf),
-    /// The trash refused a file; nothing was discarded.
-    #[error("the trash could not take {}: {message}", path.display())]
+    /// The trash refused a file, or could not give it back; nothing was discarded or undone.
+    #[error("the trash could not {} {}: {message}", verb(giving_back), path.display())]
     Trash {
         /// The file, relative to the collection.
         path: PathBuf,
         /// The trash's reason.
         message: String,
+        /// Whether an undo asked for the file back.
+        giving_back: bool,
     },
-    /// A step failed after files went to the trash, and these could not be put back.
-    #[error("{cause}; your version of {} is still in the trash", list(paths))]
+    /// A step failed after files moved, and the version of these on disk before the discard is
+    /// still in the trash.
+    #[error("{cause}{}", still_in_trash(paths))]
     Stranded {
-        /// The files left in the trash, relative to the collection.
+        /// The files left in the trash, relative to the collection; none when an undo stopped
+        /// after all of them were back.
         paths: Vec<PathBuf>,
-        /// What failed first.
+        /// What failed first, and where an undo left git's copy if that is not at its name.
         cause: String,
     },
     /// The file changed after the discard, so an undo would lose that edit.
@@ -202,6 +206,10 @@ pub fn discard(
         .map(|t| &t.path)
         .collect();
     if !tracked.is_empty() {
+        // To bring a file back, git would put a real folder in the place of a link.
+        if let Some(t) = touched.iter().find(|t| under_link(root, &t.path)) {
+            return Err(put_back(root, &files, trash, behind_link(&t.path)));
+        }
         let mut args: Vec<OsString> = ["restore", "--source=HEAD", "--staged", "--worktree", "--"]
             .into_iter()
             .map(OsString::from)
@@ -223,10 +231,10 @@ pub fn discard(
 
 /// Undo `discarded` under the repository lock: each trashed version comes back in place of git's
 /// restored copy, which is set aside first and returned if the trash cannot give the version
-/// back, so no path is left empty. Refused with `Changed`, before anything moves, when a path no
-/// longer holds what the discard left there, and with `CannotUndo` when something was dropped
-/// that no trash kept. A path under a symlink is `Malformed`, and the undo stops there when one
-/// appears midway.
+/// back, unless something else has the name by then. Refused before anything moves with `Changed`
+/// when a path no longer holds what the discard left there, with `Malformed` when one is under a
+/// symlink, and with `CannotUndo` when something was dropped that no trash kept. Each path is
+/// looked at again right before its turn; an undo that stops midway is `Stranded`.
 pub fn undo_discard(
     root: &Path,
     discarded: &Discarded,
@@ -239,58 +247,137 @@ pub fn undo_discard(
     }
     let _lock = repo_lock(root, REPO_LOCK_WAIT, options)?;
     for file in &discarded.files {
-        if under_link(root, &file.path) {
-            return Err(behind_link(&file.path));
-        }
-        if fingerprint(&root.join(&file.path)).ok() != Some(file.restored) {
-            return Err(DiscardError::Changed(file.path.clone()));
-        }
+        unchanged(root, file)?;
     }
-    for file in &discarded.files {
+    let mut moved = false;
+    for (ix, file) in discarded.files.iter().enumerate() {
         let Some(handle) = &file.trashed else {
             continue;
         };
-        if under_link(root, &file.path) {
-            return Err(behind_link(&file.path));
-        }
-        let full = root.join(&file.path);
-        let aside = match file.restored {
-            Some(_) => {
-                let aside = aside_path(&full);
-                fs::rename(&full, &aside).map_err(GitError::Io)?;
-                Some(aside)
+        if let Err(stop) = give_back(root, file, handle, trash) {
+            if !moved && !stop.moved {
+                return Err(stop.cause);
             }
-            None => None,
-        };
-        let back = trash.restore(handle);
-        // Git's copy then stays where it was set aside, since its path now leads elsewhere.
-        if under_link(root, &file.path) {
-            return Err(behind_link(&file.path));
-        }
-        match back {
-            Ok(()) => {
-                if let Some(aside) = aside {
-                    fs::remove_file(aside).map_err(GitError::Io)?;
-                }
+            let left = &discarded.files[if stop.in_trash { ix } else { ix + 1 }..];
+            let mut cause = stop.cause.to_string();
+            if let Some(aside) = stop.aside {
+                let path = file.path.display();
+                cause += &format!("; the committed version of {path} was set aside as {aside}");
             }
-            Err(e) => {
-                if let Some(aside) = aside {
-                    fs::rename(aside, &full).map_err(GitError::Io)?;
-                }
-                return Err(trash_error(&file.path, e));
-            }
+            return Err(DiscardError::Stranded {
+                paths: (left.iter().filter(|f| f.trashed.is_some()))
+                    .map(|f| f.path.clone())
+                    .collect(),
+                cause,
+            });
         }
+        moved = true;
     }
     // Git's copy of a file that had nothing on disk goes once every trashed version is back.
     for file in &discarded.files {
         if file.trashed.is_none() && file.restored.is_some() {
-            if under_link(root, &file.path) {
-                return Err(behind_link(&file.path));
+            let removed = unchanged(root, file).and_then(|()| {
+                fs::remove_file(root.join(&file.path)).map_err(|e| GitError::Io(e).into())
+            });
+            if let Err(cause) = removed {
+                return Err(match moved {
+                    true => DiscardError::Stranded {
+                        paths: Vec::new(),
+                        cause: cause.to_string(),
+                    },
+                    false => cause,
+                });
             }
-            fs::remove_file(root.join(&file.path)).map_err(GitError::Io)?;
+            moved = true;
         }
     }
     Ok(())
+}
+
+// Refuses a file behind a link, and one that is no longer what the discard left at its path.
+fn unchanged(root: &Path, file: &DiscardedFile) -> Result<(), DiscardError> {
+    if under_link(root, &file.path) {
+        return Err(behind_link(&file.path));
+    }
+    if fingerprint(&root.join(&file.path)).ok() != Some(file.restored) {
+        return Err(DiscardError::Changed(file.path.clone()));
+    }
+    Ok(())
+}
+
+// Where an undo stopped at one file.
+struct Stop {
+    cause: DiscardError,
+    // Whether the trash still has the file.
+    in_trash: bool,
+    // Whether the file came back or git's copy is no longer at its name.
+    moved: bool,
+    // The name git's copy was left under. Its folder may have moved, so the name has to do.
+    aside: Option<String>,
+}
+
+// Brings one file back from the trash in place of git's copy.
+fn give_back(
+    root: &Path,
+    file: &DiscardedFile,
+    handle: &TrashHandle,
+    trash: &dyn Trash,
+) -> Result<(), Stop> {
+    let untouched = |cause| Stop {
+        cause,
+        in_trash: true,
+        moved: false,
+        aside: None,
+    };
+    unchanged(root, file).map_err(untouched)?;
+    let full = root.join(&file.path);
+    let mut aside = match file.restored {
+        Some(_) => {
+            let aside = aside_path(&full);
+            fs::rename(&full, &aside).map_err(|e| untouched(GitError::Io(e).into()))?;
+            Some(aside)
+        }
+        None => None,
+    };
+    let back = trash.restore(handle);
+    let returned = back.is_ok();
+    let in_trash = !matches!(back, Ok(()) | Err(TrashError::Missing));
+    let cause = if under_link(root, &file.path) {
+        // Git's copy stays where it was set aside, since its path now leads elsewhere.
+        behind_link(&file.path)
+    } else {
+        match back {
+            Ok(()) => match aside.as_ref().map_or(Ok(()), fs::remove_file) {
+                Ok(()) => return Ok(()),
+                Err(e) => GitError::Io(e).into(),
+            },
+            Err(e) => {
+                aside = aside.filter(|a| !free_for_copy(&full) || fs::rename(a, &full).is_err());
+                DiscardError::Trash {
+                    path: file.path.clone(),
+                    message: e.to_string(),
+                    giving_back: true,
+                }
+            }
+        }
+    };
+    let name = |a: PathBuf| Some(a.file_name()?.to_string_lossy().into_owned());
+    let aside = aside.and_then(name);
+    Err(Stop {
+        cause,
+        in_trash,
+        moved: returned || aside.is_some(),
+        aside,
+    })
+}
+
+// Whether git's copy may go back to `full`: nothing is there, or only the empty file that the
+// trash leaves when it fails across file systems.
+fn free_for_copy(full: &Path) -> bool {
+    match full.symlink_metadata() {
+        Ok(meta) => meta.is_file() && meta.len() == 0,
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    }
 }
 
 // A free name beside `full` to hold git's copy while the trash puts the version back.
@@ -360,9 +447,22 @@ fn put_back(
     }
 }
 
-fn list(paths: &[PathBuf]) -> String {
+fn still_in_trash(paths: &[PathBuf]) -> String {
     let names: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
-    names.join(", ")
+    match names.is_empty() {
+        true => String::new(),
+        false => format!(
+            "; your version of {} is still in the trash",
+            names.join(", ")
+        ),
+    }
+}
+
+fn verb(giving_back: &bool) -> &'static str {
+    match giving_back {
+        true => "give back",
+        false => "take",
+    }
 }
 
 fn behind_link(path: &Path) -> DiscardError {
@@ -384,5 +484,6 @@ fn trash_error(path: &Path, error: TrashError) -> DiscardError {
     DiscardError::Trash {
         path: path.to_path_buf(),
         message: error.to_string(),
+        giving_back: false,
     }
 }
