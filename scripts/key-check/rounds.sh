@@ -5,6 +5,12 @@
 set -uo pipefail
 
 server=$1
+for part in $PARTS; do
+  case $part in
+    held | together | map | repeat | typing | stall) ;;
+    *) echo "key-check: unknown part '$part'" >&2; exit 2 ;;
+  esac
+done
 work=$(mktemp -d)
 out=$work/out log=$work/app.log
 export XDG_RUNTIME_DIR=$work/run HOME=$work/home DISPLAY=:7
@@ -61,6 +67,13 @@ press windowfocus --sync "$window"
 tell reset ready
 tap Return
 until_true more_than asked 0 || give_up "the window gets no keys"
+# And a key that came only once while held would never answer anything.
+tell reset ready
+downs=$(count "down enter")
+press keydown Return
+sleep 2
+press keyup Return
+until_true more_than "down enter" $((downs + 10)) || give_up "a held key does not repeat"
 tell reset ready
 
 failed=0
