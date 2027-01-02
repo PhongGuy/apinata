@@ -147,7 +147,9 @@ new one counts as an uncommitted change. A switch stops too and names both kinds
 An untracked folder that is a git repository of its own, and that git does not
 ignore, stops neither, unless files or a submodule would be put into it. Then
 nothing is changed, and the message says what to move. The same happens when
-files would replace a submodule you still have.
+files would replace a submodule you still have and something of yours in it could be
+lost; if that may be commits, the message says to push them first. A submodule that
+comes back to the copy it left in your collection doesn't stop them.
 If a switch can't write a file, for example because another program has it open, it
 says so and exits with 0. The next pull, commit or switch writes the file first and
 stops while that still fails. If a pull could not remove a file that your team
@@ -3383,7 +3385,14 @@ nothing, so that the two are not mixed. The dialog says what to move. If git tra
 files of your team in the folder, move only its `.git` to a folder outside your
 collection's git repository, and leave the other files where they are. Otherwise move
 everything in it there, hidden files too and `.git` last, and leave the folder itself
-empty.
+empty. A submodule of this repository that comes back to the copy it left here is no
+problem.
+
+If your team puts files in the place of a submodule that you still have, sync stops when
+the folder may hold commits that your branch's version lacks. Don't move that folder:
+commit and push what you changed in it, copy the files there that git ignores to a folder
+outside your collection's git repository, and run `git submodule update --init
+--recursive --checkout` with its name in the top folder of your git repository.
 
 Sync also stops when a tracked folder or submodule seems to have been moved into such
 a folder, for example because you renamed a folder with a `.git` in it: going on would

@@ -95,6 +95,13 @@ fn switch_to(sb: &Sandbox, col: &Path, name: &str) -> Result<Switched, SwitchErr
     switch_branch(col, row.unwrap(), &sb.options())
 }
 
+/// [`switch_to`], `ago` seconds before the tests began.
+fn switch_ago(sb: &Sandbox, ago: u64, col: &Path, name: &str) -> Result<Switched, SwitchError> {
+    let rows = branches(col, &sb.options()).unwrap();
+    let row = rows.iter().find(|row| row.local.as_deref() == Some(name));
+    switch_branch(col, row.unwrap(), &sb.options_ago(ago))
+}
+
 #[test]
 fn a_submodule_replaced_by_a_folder_stops_the_pull_until_it_is_emptied() {
     for go in EVERY_PULL {
@@ -193,16 +200,16 @@ fn a_switch_away_from_a_submodule_and_back_works() {
     switch_to(&sb, &col, "main").unwrap();
     assert_eq!(text(&col, "sub/s.yml"), "s\n");
     assert!(clean(&sb, &col));
-    // At another commit it is no longer the branch's copy, and the next commit would say so.
-    switch_to(&sb, &col, "plain").unwrap();
+    // With a commit of mine in it, it is still this repository's submodule. The next commit leaves
+    // it out, since the branch had no submodule when I moved it.
+    switch_ago(&sb, 300, &col, "plain").unwrap();
     write(&col, "sub/s.yml", "mine\n");
-    sb.commit_all(&col.join("sub"), "mine");
-    let got = switch_to(&sb, &col, "main");
-    assert!(
-        matches!(&got, Err(SwitchError::RepositoryInTheWay { path, submodule: true, .. })
-            if path == "sub"),
-        "{got:?}"
-    );
+    sb.git_ago(200, &col.join("sub"), &["commit", "-q", "-a", "-m", "mine"]);
+    let team = rev(&sb, &col, "main:sub");
+    switch_ago(&sb, 100, &col, "main").unwrap();
+    assert_eq!(text(&col, "sub/s.yml"), "mine\n");
+    assert!(!commits(&sb, &col));
+    assert_eq!(rev(&sb, &col, "HEAD:sub"), team);
 }
 
 /// My repository is further down in a submodule that was never filled, and a teammate puts a file

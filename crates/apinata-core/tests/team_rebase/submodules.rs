@@ -3,6 +3,7 @@
 
 use super::half_done::{marked, snapshot, text};
 use super::nested::empty;
+use super::own_files::{add_submodule, on_main};
 use super::*;
 use crate::git_support::SCRUBBED;
 #[cfg(unix)]
@@ -1657,4 +1658,128 @@ fn the_texts_say_what_happened_and_what_to_do() {
         notes.staged_behind_text().unwrap(),
         "Staged c, d at your versions, which may not include your team's last updates of them."
     );
+}
+
+/// The team takes the submodule out, which leaves my copy, and brings it back at another commit.
+#[test]
+fn a_submodule_comes_back_to_its_own_copy() {
+    for pull in PULLS {
+        let sb = Sandbox::new();
+        let (col, ids) = shared_submodule(&sb, "sub");
+        on_main(&sb, |seed| {
+            sb.git(seed, &["update-index", "--force-remove", "sub"]);
+        });
+        pull(&sb, &col, &sb.options_ago(7000));
+        write(&col, "sub/s.yml", "an edit inside\n");
+        on_main(&sb, |seed| add_submodule(&sb, seed, "sub", &ids[2]));
+        pull(&sb, &col, &sb.options_ago(6000));
+        assert_eq!(text(&col, "sub/s.yml"), "an edit inside\n");
+        save(&sb, 5000, &col);
+        assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[2], "the copy was not sent");
+    }
+}
+
+/// With the setting `submodule.recurse` git would reset the folder of a submodule that is new to the
+/// branch. My commit or my edit in it has to stay, also when the copy is at the team's commit.
+#[test]
+fn a_submodule_that_comes_back_leaves_what_is_mine_in_its_copy() {
+    let mut lost = Vec::new();
+    for recurse in ["false", "true"] {
+        for (committed, to) in [(true, 2), (false, 2), (false, 1)] {
+            for way in MOVES {
+                let sb = Sandbox::new();
+                let (col, ids) = shared_submodule(&sb, "sub");
+                let sub = col.join("sub");
+                on_main(&sb, |seed| {
+                    sb.git(seed, &["update-index", "--force-remove", "sub"]);
+                });
+                pull_by_hand(&sb, 7000, &col);
+                if committed {
+                    write(&sub, "mine.yml", "mine\n");
+                    sb.git(&sub, &["add", "mine.yml"]);
+                    sb.git_ago(6000, &sub, &["commit", "-q", "-m", "mine"]);
+                } else {
+                    write(&sub, "s.yml", "mine\n");
+                }
+                let before = (rev(&sb, &sub, "HEAD"), snapshot(&sub));
+                sb.git(&col, &["config", "submodule.recurse", recurse]);
+                let tip = on_main(&sb, |seed| add_submodule(&sb, seed, "sub", &ids[to]));
+                let got = go(&sb, way, &col, 5000);
+                let case = format!("{way}, recurse {recurse}, committed {committed}, to {to}");
+                if got.is_err() || (rev(&sb, &sub, "HEAD"), snapshot(&sub)) != before {
+                    lost.push(format!("{case}: {got:?}"));
+                    continue;
+                }
+                assert_eq!(rev(&sb, &col, "HEAD"), tip, "{case}");
+                // Git shows it, and a commit of everything doesn't send it.
+                let status = sb.git(&col, &["status", "--porcelain"]);
+                assert_eq!(status, " M sub\n", "{case}");
+                save(&sb, 4000, &col);
+                assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[to], "{case}");
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// A linked worktree keeps its submodules in a git folder of its own.
+#[test]
+fn a_submodule_comes_back_to_its_copy_in_a_linked_worktree() {
+    let sb = Sandbox::new();
+    let (col, ids) = shared_submodule(&sb, "sub");
+    let other = sb.path().join("other");
+    let at = other.to_str().unwrap();
+    sb.git(&col, &["worktree", "add", "-q", "-b", "other", at, "main"]);
+    let fill = ["-c", ALLOW, "submodule", "update", "-q", "--init"];
+    sb.git_ago(7500, &other, &fill);
+    sb.git_ago(7000, &other, &["reset", "-q", "--hard", "HEAD^"]);
+    checkout(&sb, 6000, &other.join("sub"), &ids[2]);
+    go(&sb, "switch", &other, 5000).unwrap();
+    assert_eq!(rev(&sb, &other, "HEAD:sub"), ids[1]);
+    assert_eq!(rev(&sb, &other.join("sub"), "HEAD"), ids[2]);
+}
+
+/// A repository whose git folder is somewhere else is not this one's submodule.
+#[test]
+fn a_repository_with_its_git_folder_elsewhere_still_stops_the_pull() {
+    let sb = Sandbox::new();
+    let (col, ids) = shared_submodule(&sb, "sub");
+    let elsewhere = sb.path().join("else.git");
+    let init = [
+        "init",
+        "-q",
+        "--separate-git-dir",
+        elsewhere.to_str().unwrap(),
+        "own",
+    ];
+    sb.git(&col, &init);
+    write(&col, "own/n.yml", "n\n");
+    sb.commit_all(&col.join("own"), "own");
+    assert!(col.join("own/.git").is_file());
+    on_main(&sb, |seed| add_submodule(&sb, seed, "own", &ids[2]));
+    stops_at_own(&sb, &col);
+}
+
+/// A copy that I made of the folder of `sub` still leads to the git folder of `sub`, so a commit
+/// checked out in the one would change the other.
+#[test]
+fn a_copy_of_another_submodule_still_stops_the_pull() {
+    let sb = Sandbox::new();
+    let (col, ids) = shared_submodule(&sb, "sub");
+    let link = fs::read_to_string(col.join("sub/.git")).unwrap();
+    write(&col, "own/.git", &link);
+    write(&col, "own/s.yml", "1\n");
+    on_main(&sb, |seed| add_submodule(&sb, seed, "own", &ids[2]));
+    stops_at_own(&sb, &col);
+}
+
+fn stops_at_own(sb: &Sandbox, col: &Path) {
+    let before = (rev(sb, col, "HEAD"), snapshot(col));
+    let got = pull(sb, col, &sb.path().join("copies"));
+    assert!(
+        matches!(&got, Err(SyncError::RepositoryInTheWay { path, submodule: true, tracked: false })
+            if path == "own"),
+        "{got:?}"
+    );
+    assert_eq!((rev(sb, col, "HEAD"), snapshot(col)), before);
 }

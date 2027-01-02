@@ -745,7 +745,7 @@ pub enum SwitchError {
         paths: Vec<String>,
     },
     /// The move would put files or a submodule into this folder, which is a git repository of its
-    /// own; nothing was changed.
+    /// own and not that submodule's copy; nothing was changed.
     #[error("{}", nested::in_the_way_text("the branch", path, *submodule, *tracked))]
     RepositoryInTheWay {
         /// Relative to the repository's top folder.
@@ -1107,6 +1107,8 @@ struct Recorded {
     local: String,
     /// Where the files lie that the new branch does not have.
     gone: Vec<PathBuf>,
+    /// Whether git must leave the folders of submodules alone.
+    alone: bool,
 }
 
 impl Recorded {
@@ -1129,12 +1131,13 @@ impl Recorded {
         let gone = settle::prove(root, &lock, &local, target, opts);
         let gone = gone.map_err(|e| failed(redact_url(&e)))?;
         // After the slow check, since git replaces some of these files without a word.
-        refuse_switch(root, target, opts)?;
+        let alone = refuse_switch(root, target, opts)?;
         Ok(Some(Self {
             lock,
             top,
             local,
             gone,
+            alone,
         }))
     }
 
@@ -1152,8 +1155,11 @@ impl Recorded {
             top,
             local,
             gone,
+            alone,
         } = self;
         let target = ends.target.as_str();
+        let careful = alone.then(|| switch_step(ends.name(), true));
+        let step = careful.as_deref().unwrap_or(step);
         let id = settle::make_ref(&top, &local, target, opts).map_err(from_git)?;
         let forget = || drop(settle::drop_ref(&top, settle::MOVE_REF, &id, opts));
         // Before the look at both ends, so that nothing gets in between unseen.
@@ -1316,11 +1322,11 @@ enum Mode {
 
 const SWITCH: &str = "switch";
 
-/// The step that switches to the branch `local`. When `passed` over a changed submodule, git must not
-/// move the folders of submodules along, as a setting may ask for: that would take a commit of the
-/// person's out of sight.
-fn switch_step(local: &str, passed: bool) -> Vec<String> {
-    let alone: &[&str] = if passed {
+/// The step that switches to the branch `local`. With `alone` git must not move the folders of
+/// submodules along, as a setting may ask for: where one is changed, or comes back to its copy, that
+/// would take a commit or an edit of the person's out of sight.
+fn switch_step(local: &str, alone: bool) -> Vec<String> {
+    let alone: &[&str] = if alone {
         &["--no-recurse-submodules"]
     } else {
         &[]

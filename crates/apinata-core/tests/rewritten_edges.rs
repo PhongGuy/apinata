@@ -783,6 +783,25 @@ fn a_named_command_asks_to_empty_the_submodules_the_team_replaced_by_folders() {
     assert!(col.join("mine.txt").is_file() && sb.path().join("two/s.yml").is_file());
 }
 
+/// A pull leaves the copy alone, but a command in a terminal resets it when `submodule.recurse` is on.
+#[test]
+fn a_named_command_asks_to_empty_the_copy_of_a_submodule_that_comes_back() {
+    let sb = Sandbox::new();
+    let col = with_submodule(&sb);
+    let seed = sb.path().join("seed");
+    remove_submodule(&sb, &[]);
+    teammate(&sb, &[("drop.yml", Some("d\n"))]);
+    hand(&sb, &col).unwrap();
+    sb.git(&seed, &["reset", "-q", "--hard", "HEAD~1"]);
+    let entry = format!("160000,{},sub", rev(&sb, &col, "HEAD"));
+    sb.git(&seed, &["update-index", "--add", "--cacheinfo", &entry]);
+    sb.git(&seed, &["commit", "-q", "-m", "sub again"]);
+    sb.git(&seed, &["push", "-q", "--force", "origin", "main"]);
+    let error = hand(&sb, &col).unwrap_err();
+    assert_eq!(in_its_way(&error).1, ["sub"]);
+    assert!(col.join("sub/s.yml").is_file());
+}
+
 #[test]
 fn a_named_command_asks_to_empty_a_repository_that_a_file_would_replace() {
     let sb = Sandbox::new();

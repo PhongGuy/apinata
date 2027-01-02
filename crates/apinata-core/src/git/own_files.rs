@@ -27,7 +27,9 @@ pub(super) fn refuse_own(
     target: &str,
     opts: &GitOptions,
 ) -> Result<(), SyncError> {
-    let Some(stop) = stopped_by(root, local, target, By::Pull, opts)? else {
+    let top = settle::top_folder(root, opts).map_err(from_git)?;
+    let moved = moved(&top, local, target, opts)?;
+    let Some(stop) = stopped_by(&top, &moved, By::Pull, opts)? else {
         return Ok(());
     };
     // A change that git shows too is the caller's to commit first.
@@ -117,7 +119,8 @@ pub(super) fn lost_to_a_command(
     }
     let own = in_the_way(&top, &moved, By::Pull, opts)?;
     let (mut paths, mut repositories) = (BTreeSet::new(), BTreeSet::new());
-    for Mixed { path, tracked, .. } in mixed_with(&top, &moved, opts)? {
+    // With `submodule.recurse` the command resets a submodule's folder, so that is named too.
+    for Mixed { path, tracked, .. } in mixed_with(&top, &moved, Folders::MayMove, opts)? {
         match tracked {
             true => paths.insert(format!("{path}/.git")),
             false => repositories.insert(path),
@@ -158,17 +161,25 @@ pub(super) fn lost_to_a_command(
 /// `WouldOverwrite` when a switch from HEAD to `target` would replace a file that git does not
 /// track here, which git itself does without a word in and around submodules, and
 /// `RepositoryInTheWay` when it would write into a git repository of its own. `SubmoduleInTheWay`
-/// when it would replace a submodule that may have a commit of the person's. Changes nothing.
+/// when it would replace a submodule that may have a commit of the person's. Changes nothing. Returns
+/// whether a submodule comes to a folder that is a repository already: the switch then has to leave
+/// the folders of submodules alone, or git would reset what is there.
 pub(super) fn refuse_switch(
     root: &Path,
     target: &str,
     opts: &GitOptions,
-) -> Result<(), SwitchError> {
+) -> Result<bool, SwitchError> {
     // Before the first commit there is nothing to compare with, and git looks by itself.
     let Some(head) = settle::full_id(root, "HEAD", opts).map_err(branch::from_git)? else {
-        return Ok(());
+        return Ok(false);
     };
-    let stop = stopped_by(root, &head, target, By::Switch, opts).map_err(|e| match e {
+    let look = || {
+        let top = settle::top_folder(root, opts).map_err(from_git)?;
+        let moved = moved(&top, &head, target, opts)?;
+        let stop = stopped_by(&top, &moved, By::Switch, opts)?;
+        Ok((stop, comes_to_a_repository(&top, &moved)?))
+    };
+    let (stop, comes) = look().map_err(|e| match e {
         SyncError::Io(e) => SwitchError::Io(e),
         SyncError::Busy { lock } => SwitchError::Busy { lock },
         SyncError::Failed { stderr } => SwitchError::Failed { stderr },
@@ -177,7 +188,7 @@ pub(super) fn refuse_switch(
         },
     })?;
     match stop {
-        None => Ok(()),
+        None => Ok(comes),
         Some(Stop::Repository(Mixed {
             path,
             submodule,
@@ -219,30 +230,28 @@ enum Stop {
     Submodule(String),
 }
 
-/// What moving from `local` to `target` would mix or replace. The repository is told first, since
+/// What the move would mix or replace. The repository is told first, since
 /// emptying it also moves the files in it out of the way, but not while it is a submodule with commits
 /// that this would take out of sight. Files come before a submodule that a file would replace.
 fn stopped_by(
-    root: &Path,
-    local: &str,
-    target: &str,
+    top: &Path,
+    moved: &Moved,
     by: By,
     opts: &GitOptions,
 ) -> Result<Option<Stop>, SyncError> {
-    let top = settle::top_folder(root, opts).map_err(from_git)?;
-    let moved = moved(&top, local, target, opts)?;
-    if let Some(mixed) = mixed_with(&top, &moved, opts)?.into_iter().next() {
-        let submodules = replaced_submodules(&top, &moved, opts)?;
+    let mixed = mixed_with(top, moved, Folders::Stay, opts)?;
+    if let Some(mixed) = mixed.into_iter().next() {
+        let submodules = replaced_submodules(top, moved, opts)?;
         return Ok(Some(match submodules.contains(&mixed.path) {
             true => Stop::Submodule(mixed.path),
             false => Stop::Repository(mixed),
         }));
     }
-    let own = in_the_way(&top, &moved, by, opts)?;
+    let own = in_the_way(top, moved, by, opts)?;
     if !own.is_empty() {
         return Ok(Some(Stop::Files(own)));
     }
-    let replaced = replaced_submodules(&top, &moved, opts)?;
+    let replaced = replaced_submodules(top, moved, opts)?;
     Ok(replaced.into_iter().next().map(Stop::Submodule))
 }
 
@@ -254,10 +263,24 @@ struct Mixed {
     tracked: bool,
 }
 
-/// The git repositories of their own that the move would put files below or a submodule at. Files
+/// What a move does with the folders of submodules.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Folders {
+    Stay,
+    /// It follows the person's settings.
+    MayMove,
+}
+
+/// The git repositories of their own that the move would put files below or a submodule at. A
+/// submodule may come to its own copy when that is at its commit already or the `folders` stay. Files
 /// may go into one that git ignores and into a tracked folder with a `.git`, so git is asked for its
 /// list, but only when a `.git` lies above something new.
-fn mixed_with(top: &Path, moved: &Moved, opts: &GitOptions) -> Result<Vec<Mixed>, SyncError> {
+fn mixed_with(
+    top: &Path,
+    moved: &Moved,
+    folders: Folders,
+    opts: &GitOptions,
+) -> Result<Vec<Mixed>, SyncError> {
     let mixed = |own: &Path, submodule| Mixed {
         path: shown(own),
         submodule,
@@ -265,12 +288,12 @@ fn mixed_with(top: &Path, moved: &Moved, opts: &GitOptions) -> Result<Vec<Mixed>
     };
     let (mut found, mut below) = (Vec::new(), Vec::new());
     // Each folder once, so a large pull pays by the folder and not by the file.
-    let folders: BTreeSet<&Path> = moved
+    let above: BTreeSet<&Path> = moved
         .new
         .iter()
         .flat_map(|n| twins::above(&n.rel))
         .collect();
-    for folder in folders {
+    for folder in above {
         if is_repository(top, folder)? {
             match in_submodule(top, folder, &moved.submodules)? {
                 Some(own) => found.push(mixed(own, false)),
@@ -303,15 +326,62 @@ fn mixed_with(top: &Path, moved: &Moved, opts: &GitOptions) -> Result<Vec<Mixed>
         }
         // At the same commit it would still miss the files that the move deletes.
         let tracked = any_below(top, &new.rel, &moved.deleted)?;
-        // At another commit the next commit would send that one as the team's. The copy that a switch
-        // away from this submodule left here is where it belongs.
-        let in_place = || settle::full_id(&top.join(&new.rel), "HEAD", opts).map_err(from_git);
-        if tracked || in_place()?.as_ref() != Some(commit) {
+        // The copy that the branch left here is where the submodule belongs. At another commit it shows
+        // as changed, and a commit of everything leaves it out unless the person moved it.
+        let belongs = || -> Result<bool, SyncError> {
+            let here = settle::full_id(&top.join(&new.rel), "HEAD", opts).map_err(from_git)?;
+            Ok(match here {
+                Some(here) if here == *commit => true,
+                Some(_) => folders == Folders::Stay && is_our_submodule(top, &new.rel, opts)?,
+                None => false,
+            })
+        };
+        if tracked || !belongs()? {
             let mixed = mixed(&new.rel, true);
             found.push(Mixed { tracked, ..mixed });
         }
     }
     Ok(found)
+}
+
+/// Whether the repository in `rel` is a submodule of this one, made for that folder: its `.git` is a
+/// file that leads into the folder where this repository keeps them, in a linked worktree its own,
+/// and from there back to `rel`. A copy or a moved folder leads back elsewhere.
+fn is_our_submodule(top: &Path, rel: &Path, opts: &GitOptions) -> Result<bool, SyncError> {
+    let link = rel.join(".git");
+    let meta = top.join(&link).symlink_metadata();
+    if !meta.map_err(|e| no_look(&link, &e))?.is_file() {
+        return Ok(false);
+    }
+    // Links and, on Windows, short names would hide that one folder lies in the other.
+    let real = |path: PathBuf| fs::canonicalize(path).ok();
+    let ask = |what: &str, at: &Path| -> Result<Option<PathBuf>, SyncError> {
+        let out = run::git(&["rev-parse", what], at, opts).map_err(from_git)?;
+        let path = run::line_path(&out.stdout).filter(|_| out.status.success());
+        Ok(path.and_then(real))
+    };
+    let at = top.join(rel);
+    let Some(theirs) = ask("--absolute-git-dir", &at)? else {
+        return Ok(false);
+    };
+    let Some(ours) = ask("--absolute-git-dir", top)? else {
+        return Ok(false);
+    };
+    if !theirs.starts_with(ours.join("modules")) {
+        return Ok(false);
+    }
+    let tree = ask("--show-toplevel", &at)?;
+    Ok(tree.is_some() && tree == real(at))
+}
+
+/// Whether a submodule that is new to the branch comes to a folder that is a repository.
+fn comes_to_a_repository(top: &Path, moved: &Moved) -> Result<bool, SyncError> {
+    for new in moved.new.iter().filter(|new| new.arrives.is_some()) {
+        if is_repository(top, &new.rel)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The submodules that files would replace or go into although they, or one inside them, may have a

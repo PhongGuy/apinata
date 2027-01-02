@@ -150,7 +150,7 @@ pub enum SyncError {
         paths: Vec<String>,
     },
     /// The move would put files or a submodule into this folder, which is a git repository of its
-    /// own; nothing was changed.
+    /// own and not that submodule's copy; nothing was changed.
     #[error("{}", nested::in_the_way_text("your team", path, *submodule, *tracked))]
     RepositoryInTheWay {
         /// Relative to the repository's top folder.
