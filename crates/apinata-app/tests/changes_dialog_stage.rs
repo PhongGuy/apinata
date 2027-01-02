@@ -239,6 +239,11 @@ fn the_quiet_and_empty_states_have_no_controls(cx: &mut TestAppContext) {
 
 /// In the middle of a merge: `a.yml` is unmerged and `b.yml` edited; rows in that order.
 fn merging(sb: &Sandbox) -> tempfile::TempDir {
+    merging_beside(sb, |_| {})
+}
+
+/// [`merging`] in a collection that `prepare` changed before the branches part.
+fn merging_beside(sb: &Sandbox, prepare: impl FnOnce(&std::path::Path)) -> tempfile::TempDir {
     let col = committed(
         sb,
         &[
@@ -247,6 +252,7 @@ fn merging(sb: &Sandbox) -> tempfile::TempDir {
             ("b.yml", &request("b", "http://x/b")),
         ],
     );
+    prepare(col.path());
     sb.git(col.path(), &["checkout", "-q", "-b", "side"]);
     write(col.path(), "a.yml", &request("a", "http://x/side"));
     sb.commit_all(col.path(), "side");
@@ -309,6 +315,25 @@ fn stage_all_names_the_submodule_it_left_out(cx: &mut TestAppContext) {
         text.starts_with("Left out: sub. This submodule is at another commit"),
         "{text}"
     );
+}
+
+#[gpui_kit::test]
+fn stage_all_names_a_conflict_and_a_submodule(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let mut ids = Vec::new();
+    let col = merging_beside(&sb, |root| ids = sb.left_behind_submodule(root, "sub"));
+    // The commits above took the folder's version. The merge brings in the team's.
+    let entry = format!("160000,{},sub", ids[1]);
+    sb.git(col.path(), &["update-index", "--cacheinfo", &entry]);
+    let s = git_started(cx, &sb, &col);
+    open_on(cx, &s, col.path());
+    click(cx, &s, "changes-toggle-all");
+    idle(cx, &s);
+    wait_for(cx, "b.yml staged", |cx| stages(cx) == [Unstaged, Staged]);
+    let text = label(cx, &s, "changes-notice").unwrap();
+    let want = "a.yml still has a conflict, so Stage all left it out. Resolve it, then tick its box. \
+                Left out: sub. This submodule is at another commit";
+    assert!(text.starts_with(want), "{text}");
 }
 
 #[gpui_kit::test]
