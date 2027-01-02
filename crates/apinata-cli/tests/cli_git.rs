@@ -1087,6 +1087,7 @@ fn the_notes_of_a_commit_show_hidden_characters() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_refused_commit_says_which_submodule_it_staged_behind_the_team() {
     let sb = Sandbox::new();

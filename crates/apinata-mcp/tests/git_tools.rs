@@ -658,6 +658,7 @@ async fn git_commit_says_when_a_submodule_may_lack_the_teams_update() {
     assert_eq!(sb.git(root, &["rev-parse", "HEAD:sub"]).trim(), ids[0]);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_refused_git_commit_says_which_submodule_it_staged_behind_the_team() {
     let sb = Sandbox::new();
