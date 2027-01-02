@@ -10,6 +10,7 @@ mod clippy_config;
 mod dev_desktop;
 mod foreign_patterns;
 mod icons;
+mod in_place_calls;
 #[cfg(feature = "notes")]
 mod notes_json;
 mod package_linux_script;
