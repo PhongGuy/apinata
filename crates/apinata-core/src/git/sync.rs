@@ -382,10 +382,13 @@ fn rewritten_text(
 }
 
 /// Fetch the upstream of the branch HEAD is on and fast-forward to it. A detached HEAD, an
-/// unborn branch, a missing upstream or any change refuses before the fetch; a diverged branch
-/// is refused after it, with nothing touched, and so is one that would replace a file git does not
-/// track here or write into a git repository of its own, which is `RepositoryInTheWay`, or that holds
-/// commits the upstream dropped, which is `Rewritten`. When the remote's default branch holds those,
+/// unborn branch, a missing upstream or a change refuses before the fetch. A submodule that the
+/// person moved is a change; one that the branch moved past, or with only edits inside, isn't, and its
+/// folder stays as it is. A diverged branch is refused after the fetch, with nothing touched, and so
+/// is one that would replace a file git does not track here, write into a git repository of its own,
+/// which is `RepositoryInTheWay`, or put files in the place of a submodule that may have commits the
+/// branch's version lacks, which is `SubmoduleInTheWay`, or that holds commits the upstream dropped,
+/// which is `Rewritten`. When the remote's default branch holds those,
 /// only a diverged branch is refused, with a merge that keeps their ids.
 /// A file of the team's that a pull before could not remove refuses this one, which is `NotRemoved`;
 /// one that this pull could not remove is told in `left`. Only `cancel` stops the fetch early.
@@ -394,7 +397,8 @@ pub fn pull(root: &Path, cancel: &CancelFlag, opts: &GitOptions) -> Result<Pulle
 }
 
 /// [`pull`], calling `fetched` once the fetch has finished and before the fast-forward starts;
-/// from then on `cancel` no longer stops the pull. A pull refused before the fetch never calls it.
+/// from then on `cancel` no longer stops the pull. A pull refused before the fetch never calls it;
+/// one refused after it, as with `RepositoryInTheWay` or `SubmoduleInTheWay`, has called it.
 /// When another program moves the branch meanwhile, the step after the fetch starts over once.
 pub fn pull_reporting(
     root: &Path,

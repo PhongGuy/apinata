@@ -101,12 +101,14 @@ pub enum ConflictKind {
 /// nothing is unpushed, otherwise the files that git's merge of both sides gives. The unpushed commits
 /// stay apart where a rebase of them ends in the same files, else they become one. A merge that stops
 /// falls back to the remote tip, keeping each conflicted path's local bytes under `copies`. A detached
-/// HEAD, a missing upstream or any uncommitted change refuses before any ref is touched; the tip
-/// from before is kept at `refs/apinata/pre-sync`. When the team replaced its history, only what came
+/// HEAD, a missing upstream or an uncommitted change refuses before any ref is touched. A submodule
+/// that the person moved is a change; one that the branch moved past, or with only edits inside,
+/// isn't, and its folder stays as it is. The tip from before is kept at `refs/apinata/pre-sync`. When the team replaced its history, only what came
 /// after the last commit shared with the old one is replayed, which is `Rewritten`; old histories that
 /// disagree, and commits that only another branch dropped, are the error of that name. A file in the
 /// way that git does not track here is `InTheWay`, a git repository of its own that would be written
-/// into is `RepositoryInTheWay`, and nothing is moved. Neither is it without a commit in common,
+/// into is `RepositoryInTheWay`, a submodule that files would replace although it may have commits the
+/// branch's version lacks is `SubmoduleInTheWay`, and nothing is moved. Neither is it without a commit in common,
 /// which is `NoSharedCommit`, nor when the fallback would drop a file of the team's for a file or
 /// folder of mine, which is `FileAgainstFolder`. When another program moves the branch meanwhile, the
 /// pull starts over once.

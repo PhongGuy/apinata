@@ -207,6 +207,10 @@ async fn git_commit_is_listed_as_a_local_write_that_is_not_destructive() {
         description.contains("A submodule at another commit"),
         "{description}"
     );
+    assert!(
+        description.contains("`note` names submodules committed at a version"),
+        "{description}"
+    );
 }
 
 #[tokio::test]
