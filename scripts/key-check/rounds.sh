@@ -167,23 +167,27 @@ typing() {
   ((lost == 0)) || failed=1
 }
 
-# Enter closes an alert and stays down while the app stops for three seconds. Reported, not judged.
+# Enter closes an alert and stays down, first as it is and then while the app stops for three
+# seconds. Reported, not judged.
 stall() {
-  local round before wrong=0
-  for round in 1 2 3 4 5; do
-    tell reset ready
-    tell alert alerted
-    sleep 0.5
-    before=$(count asked)
-    press keydown Return
-    sleep 0.3
-    tell "stall 3000" stalled
-    sleep 1
-    press keyup Return
-    sleep 0.15
-    ! more_than asked "$before" || wrong=$((wrong + 1))
+  local stop round before wrong
+  for stop in 0 3000; do
+    wrong=0
+    for round in $(seq 5); do
+      tell reset ready
+      tell alert alerted
+      sleep 0.5
+      before=$(count asked)
+      press keydown Return
+      sleep 0.3
+      tell "stall $stop" stalled
+      sleep 1
+      press keyup Return
+      sleep 0.15
+      ! more_than asked "$before" || wrong=$((wrong + 1))
+    done
+    report "stall: with the app stopped for $stop ms the held key acted in $wrong of 5 rounds (not judged)"
   done
-  report "stall: after a 3 s stop the held key acted in $wrong of 5 rounds (not judged)"
 }
 
 read -r load _ </proc/loadavg
