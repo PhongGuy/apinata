@@ -1069,6 +1069,24 @@ fn commit_all_says_when_a_submodule_may_lack_the_teams_update() {
 }
 
 #[test]
+fn the_notes_of_a_commit_show_hidden_characters() {
+    let sb = Sandbox::new();
+    let col = clean(&sb);
+    let own = col.join("own\u{1b}[2J");
+    write(&own, "n.txt", "n\n");
+    sb.git(&own, &["init", "-q", "-b", "main"]);
+    sb.commit_all(&own, "own");
+    sb.left_behind_submodule(col.parent().unwrap(), "col/sub\u{1b}[2J");
+    write(&col, "fresh.yml", "info:\n  name: fresh\n");
+    let args = ["git", "commit", "-m", "m", "--all"];
+    let said = stderr(&cli(&sb, &col).args(args).assert().code(0));
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    for name in ["own\\u{1B}[2J is a git", "Left out: col/sub\\u{1B}[2J."] {
+        assert!(said.contains(name), "{name}: {said}");
+    }
+}
+
+#[test]
 fn a_refused_commit_says_which_submodule_it_staged_behind_the_team() {
     let sb = Sandbox::new();
     let (col, ids) = passed_submodule(&sb);
