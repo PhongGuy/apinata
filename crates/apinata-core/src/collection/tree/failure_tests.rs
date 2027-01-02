@@ -49,6 +49,8 @@ fn a_failed_new_folder_removes_nothing_behind_a_swapped_one() {
     let err = c.create_folder(&ip("f"), UNREADABLE).expect_err("refused");
     assert!(err.to_string().contains("would not read back"), "{err}");
     assert_eq!(fs::read_dir(outside.path()).expect("lists").count(), 1);
+    let f = fs::symlink_metadata(dir.path().join("f")).expect("the hook made the link");
+    assert!(f.is_symlink());
 }
 
 #[test]
