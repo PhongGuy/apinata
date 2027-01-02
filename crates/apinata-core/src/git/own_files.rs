@@ -380,8 +380,11 @@ fn may_reset_a_copy(top: &Path, moved: &Moved, opts: &GitOptions) -> Result<bool
     let arriving: Vec<&New> = moved.new.iter().filter(|n| n.arrives.is_some()).collect();
     for new in &arriving {
         match fs::read_dir(top.join(&new.rel)) {
-            Ok(mut inside) if inside.next().is_some() => return Ok(true),
-            Ok(_) => {}
+            Ok(mut inside) => {
+                if inside.next().is_some() {
+                    return Ok(true);
+                }
+            }
             Err(e) if twins::not_there(&e) => {}
             Err(e) => return Err(no_look(&new.rel, &e)),
         }
