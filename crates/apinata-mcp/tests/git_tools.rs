@@ -221,6 +221,11 @@ async fn git_pull_and_switch_say_that_a_repository_in_the_way_stops_them() {
             description.contains("git repository of its own"),
             "{name}: {description}"
         );
+        assert!(
+            description
+                .contains("may come back to the copy it left there, unless git tracks files"),
+            "{name}: {description}"
+        );
     }
 }
 

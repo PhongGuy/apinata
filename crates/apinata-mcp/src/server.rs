@@ -2204,7 +2204,9 @@ impl ApinataServer {
                        with their names when the branch holds one of them, or when it would \
                        put files or a submodule into an untracked folder that is a git \
                        repository of its own and that git does not ignore; nothing is stashed \
-                       or forced. `left` in the answer names files that could not be removed \
+                       or forced. A submodule of this repository may come back to the copy it \
+                       left there, unless git tracks files in the folder or can't read the \
+                       copy's commit. `left` in the answer names files that could not be removed \
                        or written here yet; commits, pulls and switches wait for them.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
@@ -2222,7 +2224,9 @@ impl ApinataServer {
                        with uncommitted changes, when the branches have diverged, or when it \
                        would replace a file that git does not track or put files or a \
                        submodule into an untracked folder that is a git repository of its own \
-                       and that git does not ignore; never merges or rebases. `left` in the \
+                       and that git does not ignore; never merges or rebases. A submodule of \
+                       this repository may come back to the copy it left there, unless git \
+                       tracks files in the folder or can't read the copy's commit. `left` in the \
                        answer names a file that the pull could not remove. A remote on a host that is not local needs that host trusted \
                        for the collection, as sends do; otherwise the user is asked in the \
                        Apinata app and nothing is pulled.",

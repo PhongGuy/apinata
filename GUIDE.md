@@ -148,8 +148,9 @@ An untracked folder that is a git repository of its own, and that git does not
 ignore, stops neither, unless files or a submodule would be put into it. Then
 nothing is changed, and the message says what to move. The same happens when
 files would replace a submodule you still have and something of yours in it could be
-lost; if that may be commits, the message says to push them first. A submodule that
-comes back to the copy it left in your collection doesn't stop them.
+lost; if that may be commits, the message says to push them first. A submodule of
+this repository may come back to the copy it left there, unless git tracks files in the
+folder or can't read the copy's commit.
 If a switch can't write a file, for example because another program has it open, it
 says so and exits with 0. The next pull, commit or switch writes the file first and
 stops while that still fails. If a pull could not remove a file that your team
@@ -3390,8 +3391,8 @@ nothing, so that the two are not mixed. The dialog says what to move. If git tra
 files of your team in the folder, move only its `.git` to a folder outside your
 collection's git repository, and leave the other files where they are. Otherwise move
 everything in it there, hidden files too and `.git` last, and leave the folder itself
-empty. A submodule of this repository that comes back to the copy it left here is no
-problem.
+empty. A submodule of this repository may come back to the copy it left there, unless git
+tracks files in the folder or can't read the copy's commit.
 
 If your team puts files in the place of a submodule that you still have, sync stops when
 the folder may hold commits that your branch's version lacks. Don't move that folder:
@@ -3902,7 +3903,9 @@ local branches and the remote branches as of the last fetch, and never fetches.
 Untracked files are carried over, unless the branch holds one of them; then the
 switch is refused with the files named. A switch or pull that would put files or a
 submodule into an untracked folder that is a git repository of its own, and that git
-does not ignore, is refused too, and changes nothing. `git_pull`
+does not ignore, is refused too, and changes nothing. A submodule of this repository
+may come back to the copy it left there, unless git tracks files in the folder or
+can't read the copy's commit. `git_pull`
 fast-forwards the current branch to its upstream, and `git_push` pushes it to
 its existing upstream, never forced and never setting a new upstream. Both stop
 when the team replaced the history of the branch. `left` in the answer of
