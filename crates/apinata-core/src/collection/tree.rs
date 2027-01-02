@@ -670,7 +670,9 @@ impl Collection {
             .map_err(|e| create_error(name, &dir_path, e))?;
         let folder_file = path.join(FOLDER_FILE);
         if let Err(e) = Document::create(&folder_file, root) {
-            let _ = fs::remove_dir(&path);
+            if let Ok(item) = child(parent, &path) {
+                let _ = self.spot(&item, Kind::Folder).remove_dir();
+            }
             return Err(io_error(&folder_file, e));
         }
         let mut errors = Vec::new();
@@ -1741,10 +1743,11 @@ impl Collection {
     }
 
     /// Remove the request file at `item` from disk and memory without renumbering or checking
-    /// its siblings, for undoing a request this process just created. `Io` when removal fails.
+    /// its siblings, for undoing a request this process just created. `ChangedOnDisk` when it is no
+    /// longer in place, and `Io` when removal fails.
     pub(crate) fn discard_request(&mut self, item: &ItemPath) -> Result<(), TreeError> {
-        let full = item.to_path(&self.root);
-        fs::remove_file(&full).map_err(|e| io_error(&full, e))?;
+        let removed = self.spot(item, Kind::File).remove_file();
+        removed.map_err(|refusal| self.refused(refusal, item, DiskAction::Deleted))?;
         self.detach(item);
         Ok(())
     }
@@ -1896,6 +1899,9 @@ fn next_seq(siblings: &[Numbered]) -> u64 {
         .unwrap_or(0);
     (counted + 1).max(highest + 1)
 }
+
+#[cfg(test)]
+mod failure_tests;
 
 #[cfg(test)]
 mod tests {
