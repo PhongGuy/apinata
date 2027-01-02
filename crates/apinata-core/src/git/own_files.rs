@@ -373,23 +373,28 @@ fn is_our_submodule(top: &Path, rel: &Path, opts: &GitOptions) -> Result<bool, S
     Ok(tree.is_some() && tree == real(at))
 }
 
-/// Whether git could reset something of the person's if it filled the folders of submodules that are
-/// new to the branch. One may hold something already, and a repository that git doesn't track may be
-/// the same submodule under another path: git would then drive both from one git folder.
+/// Whether git could reset something of the person's if it moved the submodules along. A folder that
+/// isn't a checked out submodule yet may hold something, and an untracked repository may be the same
+/// submodule under another path: git would then drive both from one git folder.
 fn may_reset_a_copy(top: &Path, moved: &Moved, opts: &GitOptions) -> Result<bool, SyncError> {
-    let arriving: Vec<&New> = moved.new.iter().filter(|n| n.arrives.is_some()).collect();
-    for new in &arriving {
-        match fs::read_dir(top.join(&new.rel)) {
+    let mut unfilled = false;
+    for Coming { rel, new } in &moved.coming {
+        // What is checked out and changed stopped the switch or made it careful before.
+        if !new && entry(top, &rel.join(".git"))?.is_some() {
+            continue;
+        }
+        unfilled = true;
+        match fs::read_dir(top.join(rel)) {
             Ok(mut inside) => {
                 if inside.next().is_some() {
                     return Ok(true);
                 }
             }
             Err(e) if twins::not_there(&e) => {}
-            Err(e) => return Err(no_look(&new.rel, &e)),
+            Err(e) => return Err(no_look(rel, &e)),
         }
     }
-    if arriving.is_empty() {
+    if !unfilled {
         return Ok(false);
     }
     let args = ["ls-files", "--others", "--exclude-standard", "-z"];
@@ -621,8 +626,16 @@ struct Left {
     commit: String,
 }
 
+/// A submodule of the second commit that the first one doesn't have like that.
+struct Coming {
+    rel: PathBuf,
+    /// The first commit has no submodule there.
+    new: bool,
+}
+
 struct Moved {
     new: Vec<New>,
+    coming: Vec<Coming>,
     left: Vec<Left>,
     /// The paths that only the first of the two commits has.
     deleted: Vec<PathBuf>,
@@ -647,6 +660,7 @@ fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Mov
     let raw = printed(&args, top, opts).map_err(from_git)?;
     let (mut new, mut left) = (Vec::new(), Vec::new());
     let (mut deleted, mut submodules) = (Vec::new(), Vec::new());
+    let mut coming = Vec::new();
     for change in changes(&raw)? {
         let Change { mode, path, .. } = change;
         let over_submodule = change.old_mode == SUBMODULE;
@@ -661,6 +675,12 @@ fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Mov
                 name: path.to_vec(),
                 rel,
                 commit: String::from_utf8_lossy(change.old_id).into_owned(),
+            });
+        }
+        if mode == SUBMODULE {
+            coming.push(Coming {
+                rel: rel_path(path)?,
+                new: !over_submodule,
             });
         }
         match change.letter {
@@ -688,6 +708,7 @@ fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Mov
     }
     Ok(Moved {
         new,
+        coming,
         left,
         deleted,
         submodules,
