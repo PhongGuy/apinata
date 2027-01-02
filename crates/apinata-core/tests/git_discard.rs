@@ -7,6 +7,7 @@ use crate::git_support;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -492,4 +493,458 @@ fn an_untracked_folder_is_refused() {
     );
     assert_eq!(read(&col, "nested/x.yml"), b"x\n");
     assert_eq!(bin.len(), 0);
+}
+
+/// A trash that, at the end of its call number `at`, puts a link to `outside` in the place of the
+/// collection's folder `f`, whose own files wait in `kept`. A discard first asks whether the trash
+/// is there, which is after its wait for the repository lock.
+#[cfg(unix)]
+#[derive(Debug)]
+struct Swapping {
+    bin: FakeBin,
+    col: PathBuf,
+    outside: PathBuf,
+    calls: Mutex<u32>,
+    at: u32,
+}
+
+#[cfg(unix)]
+impl Swapping {
+    fn call<T>(&self, answer: T) -> T {
+        let mut calls = self.calls.lock().expect("lock");
+        *calls += 1;
+        if *calls == self.at {
+            self.swap();
+        }
+        answer
+    }
+    fn swap(&self) {
+        fs::rename(self.col.join("f"), self.col.join("kept")).expect("set aside");
+        std::os::unix::fs::symlink(&self.outside, self.col.join("f")).expect("symlink");
+    }
+}
+
+#[cfg(unix)]
+impl Trash for Swapping {
+    fn available(&self) -> bool {
+        self.call(true)
+    }
+    fn trash(&self, path: &Path) -> Result<TrashHandle, TrashError> {
+        self.call(self.bin.trash(path))
+    }
+    fn restore(&self, handle: &TrashHandle) -> Result<(), TrashError> {
+        self.call(self.bin.restore(handle))
+    }
+}
+
+#[cfg(unix)]
+const FILES: [&str; 2] = ["f/a.yml", "f/b.yml"];
+
+/// `f/a.yml` and `f/b.yml` changed in the collection, and a folder outside whose files read as
+/// git's own, so that only the link tells them apart.
+#[cfg(unix)]
+fn two_changed(sb: &Sandbox, at: u32) -> (PathBuf, Swapping, TempDir) {
+    let repo = sb.repo("r");
+    let outside = TempDir::new().expect("tempdir");
+    for name in ["a", "b"] {
+        write(&repo, &format!("col/f/{name}.yml"), &format!("{name}\n"));
+        write(outside.path(), &format!("{name}.yml"), &format!("{name}\n"));
+    }
+    sb.commit_all(&repo, "base");
+    let col = repo.join("col");
+    for file in FILES {
+        write(&col, file, "mine\n");
+    }
+    let bin = Swapping {
+        bin: FakeBin::new(),
+        col: col.clone(),
+        outside: outside.path().to_path_buf(),
+        calls: Mutex::new(0),
+        at,
+    };
+    (col, bin, outside)
+}
+
+#[cfg(unix)]
+#[track_caller]
+fn assert_whole(outside: &TempDir) {
+    let entries = fs::read_dir(outside.path()).expect("read_dir");
+    let mut names: Vec<_> = entries.map(|e| e.expect("entry").file_name()).collect();
+    names.sort();
+    assert_eq!(names, ["a.yml", "b.yml"], "nothing came or went");
+    assert_eq!(read(outside.path(), "a.yml"), b"a\n");
+    assert_eq!(read(outside.path(), "b.yml"), b"b\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_during_the_wait_for_the_lock_is_refused() {
+    let sb = Sandbox::new();
+    let (col, bin, outside) = two_changed(&sb, 1);
+    let done = discard(&col, &FILES, &bin, &sb.options());
+    assert_whole(&outside);
+    let err = done.expect_err("refused").to_string();
+    assert!(err.contains("f/a.yml is behind a symbolic link"), "{err}");
+    assert_eq!(bin.bin.len(), 0);
+    assert_eq!(read(&col, "kept/a.yml"), b"mine\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_after_the_first_file_leaves_that_one_in_the_trash() {
+    let sb = Sandbox::new();
+    let (col, bin, outside) = two_changed(&sb, 2);
+    let done = discard(&col, &FILES, &bin, &sb.options());
+    assert_whole(&outside);
+    let err = done.expect_err("refused");
+    let DiscardError::Stranded { paths, cause } = &err else {
+        panic!("{err:?}")
+    };
+    assert_eq!(paths, &[PathBuf::from("f/a.yml")]);
+    assert!(
+        cause.contains("f/b.yml is behind a symbolic link"),
+        "{cause}"
+    );
+    assert_eq!(bin.bin.held(1), b"mine\n");
+    assert_eq!(read(&col, "kept/b.yml"), b"mine\n");
+}
+
+// The outside files read as what the discard left, so nothing but the link can stop the undo.
+#[cfg(unix)]
+#[test]
+fn an_undo_behind_a_swapped_folder_moves_nothing() {
+    let sb = Sandbox::new();
+    let (col, bin, outside) = two_changed(&sb, 0);
+    let done = discard(&col, &FILES, &bin, &sb.options()).expect("discards");
+    bin.swap();
+    let undone = undo_discard(&col, &done, &bin, &sb.options());
+    assert_whole(&outside);
+    let err = undone.expect_err("refused").to_string();
+    assert!(err.contains("f/a.yml is behind a symbolic link"), "{err}");
+    assert_eq!(bin.bin.len(), 2, "both are still in the trash");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_undo_stops_when_the_folder_is_swapped_after_the_first_file() {
+    let sb = Sandbox::new();
+    // The question, two files into the trash, and the first one back.
+    let (col, bin, outside) = two_changed(&sb, 4);
+    let done = discard(&col, &FILES, &bin, &sb.options()).expect("discards");
+    let undone = undo_discard(&col, &done, &bin, &sb.options());
+    assert_whole(&outside);
+    let err = undone.expect_err("refused").to_string();
+    assert!(err.contains("f/a.yml is behind a symbolic link"), "{err}");
+    assert_eq!(read(&col, "kept/a.yml"), b"mine\n", "the first is back");
+    assert_eq!(bin.bin.held(2), b"mine\n", "the second is kept");
+}
+
+// The outside folder has no `a.yml`, so the name looks free and only the link says it is not.
+#[cfg(unix)]
+#[test]
+fn a_trashed_file_never_comes_back_through_a_swapped_folder() {
+    let sb = Sandbox::new();
+    let (col, bin, outside) = two_changed(&sb, 2);
+    fs::remove_file(outside.path().join("a.yml")).expect("removed");
+    let done = discard(&col, &FILES, &bin, &sb.options());
+    assert!(!outside.path().join("a.yml").exists(), "nothing came");
+    assert_eq!(read(outside.path(), "b.yml"), b"b\n");
+    let err = done.expect_err("refused");
+    assert!(matches!(err, DiscardError::Stranded { .. }), "{err:?}");
+    assert_eq!(bin.bin.held(1), b"mine\n");
+}
+
+// `x.yml` lies beside the folder, so its own way back is fine and the swap shows at the next file.
+#[cfg(unix)]
+#[test]
+fn an_undo_looks_again_before_it_sets_the_next_file_aside() {
+    let sb = Sandbox::new();
+    // The question, two files into the trash, and `x.yml` back.
+    let (col, bin, outside) = two_changed(&sb, 4);
+    write(&col, "x.yml", "new\n");
+    let done = discard(&col, &["x.yml", "f/a.yml"], &bin, &sb.options()).expect("discards");
+    let undone = undo_discard(&col, &done, &bin, &sb.options());
+    assert_whole(&outside);
+    let err = undone.expect_err("refused").to_string();
+    assert!(err.contains("f/a.yml is behind a symbolic link"), "{err}");
+    assert_eq!(read(&col, "x.yml"), b"new\n", "the first is back");
+    assert_eq!(bin.bin.held(2), b"mine\n", "the second is kept");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_undo_never_removes_gits_copy_through_a_swapped_folder() {
+    let sb = Sandbox::new();
+    // The question, `x.yml` into the trash, and `x.yml` back; `f/a.yml` was deleted already.
+    let (col, bin, outside) = two_changed(&sb, 3);
+    write(&col, "x.yml", "new\n");
+    fs::remove_file(col.join("f/a.yml")).expect("removed");
+    let done = discard(&col, &["x.yml", "f/a.yml"], &bin, &sb.options()).expect("discards");
+    let undone = undo_discard(&col, &done, &bin, &sb.options());
+    assert_whole(&outside);
+    let err = undone.expect_err("refused").to_string();
+    assert!(err.contains("f/a.yml is behind a symbolic link"), "{err}");
+    assert_eq!(read(&col, "kept/a.yml"), b"a\n", "git's copy stays");
+}
+
+// Git would put a real folder in the place of the link to bring the files back.
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_after_the_last_file_stops_git() {
+    let sb = Sandbox::new();
+    let (col, bin, outside) = two_changed(&sb, 3);
+    let done = discard(&col, &FILES, &bin, &sb.options());
+    assert_whole(&outside);
+    let link = col.join("f").symlink_metadata().expect("still there");
+    assert!(link.file_type().is_symlink(), "the link stays");
+    let err = done.expect_err("refused");
+    let DiscardError::Stranded { paths, cause } = &err else {
+        panic!("{err:?}")
+    };
+    assert_eq!(paths, &FILES.map(PathBuf::from));
+    assert!(
+        cause.contains("f/a.yml is behind a symbolic link"),
+        "{cause}"
+    );
+    assert_eq!(bin.bin.held(1), b"mine\n");
+    assert_eq!(bin.bin.held(2), b"mine\n");
+}
+
+// `x.yml` comes first and lies beside the folder, so only a look at every file keeps it back.
+#[cfg(unix)]
+#[test]
+fn an_undo_looks_at_every_file_before_the_first_moves() {
+    let sb = Sandbox::new();
+    let (col, bin, outside) = two_changed(&sb, 0);
+    write(&col, "x.yml", "new\n");
+    let done = discard(&col, &["x.yml", "f/a.yml"], &bin, &sb.options()).expect("discards");
+    bin.swap();
+    let undone = undo_discard(&col, &done, &bin, &sb.options());
+    assert_whole(&outside);
+    assert!(
+        matches!(undone, Err(DiscardError::Git(GitError::Malformed(_)))),
+        "{undone:?}"
+    );
+    assert_eq!(bin.bin.len(), 2, "both are still in the trash");
+    assert!(!col.join("x.yml").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_undo_that_stops_names_what_is_in_the_trash_and_what_was_set_aside() {
+    let sb = Sandbox::new();
+    // The question, two files into the trash, and the first one back.
+    let (col, bin, _outside) = two_changed(&sb, 4);
+    let done = discard(&col, &FILES, &bin, &sb.options()).expect("discards");
+    let err = undo_discard(&col, &done, &bin, &sb.options()).expect_err("refused");
+    let DiscardError::Stranded { paths, .. } = &err else {
+        panic!("{err:?}")
+    };
+    assert_eq!(paths, &[PathBuf::from("f/b.yml")], "the first is back");
+    let aside = set_aside(&col.join("kept"));
+    assert_eq!(read(&col.join("kept"), &aside), b"a\n");
+    assert!(err.to_string().contains(&aside), "{err}");
+}
+
+/// The name of the one copy an undo left set aside in `dir`.
+#[track_caller]
+fn set_aside(dir: &Path) -> String {
+    let names = fs::read_dir(dir).expect("read_dir");
+    let mut names: Vec<String> = names
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".undo-"))
+        .collect();
+    assert_eq!(names.len(), 1, "{names:?}");
+    names.remove(0)
+}
+
+/// A trash during whose restores another program writes `text` to `file`, and an edit through
+/// `open` if it holds a file, and whose restores fail from number `fail_from` on, counted from 1.
+#[derive(Debug)]
+struct Meddled {
+    bin: FakeBin,
+    file: PathBuf,
+    text: &'static str,
+    fail_from: u32,
+    error: fn() -> TrashError,
+    restores: Mutex<u32>,
+    open: Mutex<Option<fs::File>>,
+}
+
+impl Meddled {
+    fn new(file: PathBuf, text: &'static str, fail_from: u32) -> Meddled {
+        Meddled {
+            bin: FakeBin::new(),
+            file,
+            text,
+            fail_from,
+            error: || TrashError::Failed("no way back".into()),
+            restores: Mutex::new(0),
+            open: Mutex::new(None),
+        }
+    }
+    /// Opens `path` as a program does that saves into the file it has open.
+    fn hold(&self, path: &Path) {
+        let file = fs::OpenOptions::new().write(true).open(path);
+        *self.open.lock().expect("lock") = Some(file.expect("open"));
+    }
+}
+
+impl Trash for Meddled {
+    fn available(&self) -> bool {
+        self.bin.available()
+    }
+    fn trash(&self, path: &Path) -> Result<TrashHandle, TrashError> {
+        self.bin.trash(path)
+    }
+    fn restore(&self, handle: &TrashHandle) -> Result<(), TrashError> {
+        fs::write(&self.file, self.text).expect("written");
+        if let Some(open) = self.open.lock().expect("lock").as_mut() {
+            open.write_all(b"edited\n").expect("saved");
+        }
+        let mut restores = self.restores.lock().expect("lock");
+        *restores += 1;
+        if *restores >= self.fail_from {
+            return Err((self.error)());
+        }
+        self.bin.restore(handle)
+    }
+}
+
+const NEVER: u32 = u32::MAX;
+
+#[test]
+fn an_edit_made_during_an_undo_is_not_set_aside() {
+    let sb = Sandbox::new();
+    let (_repo, col) = committed(&sb);
+    write(&col, "x.yml", "new\n");
+    write(&col, "a.yml", "mine\n");
+    let bin = Meddled::new(col.join("a.yml"), "edited\n", NEVER);
+    let done = discard(&col, &["x.yml", "a.yml"], &bin, &sb.options()).expect("discards");
+    let got = undo_discard(&col, &done, &bin, &sb.options());
+    assert_eq!(read(&col, "a.yml"), b"edited\n");
+    assert_eq!(read(&col, "x.yml"), b"new\n", "the first is back");
+    assert_eq!(
+        got.expect_err("refused").to_string(),
+        "a.yml changed after the discard, so it was left as it is; \
+         your version of a.yml is still in the trash"
+    );
+    assert_eq!(bin.bin.held(2), b"mine\n");
+}
+
+#[test]
+fn an_edit_to_a_file_that_was_gone_is_not_removed_by_the_undo() {
+    let sb = Sandbox::new();
+    let (_repo, col) = committed(&sb);
+    write(&col, "x.yml", "new\n");
+    fs::remove_file(col.join("a.yml")).expect("removed");
+    let bin = Meddled::new(col.join("a.yml"), "edited\n", NEVER);
+    let done = discard(&col, &["x.yml", "a.yml"], &bin, &sb.options()).expect("discards");
+    let got = undo_discard(&col, &done, &bin, &sb.options());
+    assert_eq!(read(&col, "a.yml"), b"edited\n");
+    // Nothing is left in the trash, so the message does not speak of it.
+    assert_eq!(
+        got.expect_err("refused").to_string(),
+        "a.yml changed after the discard, so it was left as it is"
+    );
+}
+
+#[test]
+fn a_file_written_where_the_trash_failed_stays() {
+    let sb = Sandbox::new();
+    let (_repo, col) = committed(&sb);
+    write(&col, "a.yml", "mine\n");
+    let bin = Meddled::new(col.join("a.yml"), "theirs\n", 1);
+    let done = discard(&col, &["a.yml"], &bin, &sb.options()).expect("discards");
+    let got = undo_discard(&col, &done, &bin, &sb.options());
+    assert_eq!(read(&col, "a.yml"), b"theirs\n");
+    let aside = set_aside(&col);
+    assert_eq!(read(&col, &aside), b"a\n");
+    assert_eq!(
+        got.expect_err("refused").to_string(),
+        format!(
+            "the trash could not give back a.yml: no way back; the committed version of a.yml \
+             was set aside as {aside}; your version of a.yml is still in the trash"
+        )
+    );
+    assert_eq!(bin.bin.held(1), b"mine\n");
+}
+
+// A trash that fails across file systems leaves an empty file at the name.
+#[test]
+fn an_empty_file_left_by_the_trash_gives_way_to_gits_copy() {
+    let sb = Sandbox::new();
+    let (_repo, col) = committed(&sb);
+    write(&col, "a.yml", "mine\n");
+    let bin = Meddled::new(col.join("a.yml"), "", 1);
+    let done = discard(&col, &["a.yml"], &bin, &sb.options()).expect("discards");
+    let got = undo_discard(&col, &done, &bin, &sb.options());
+    assert_eq!(read(&col, "a.yml"), b"a\n");
+    assert_eq!(
+        got.expect_err("refused").to_string(),
+        "the trash could not give back a.yml: no way back"
+    );
+    assert_eq!(fs::read_dir(&col).expect("read_dir").count(), 3);
+}
+
+#[test]
+fn a_version_gone_from_the_trash_is_not_said_to_be_there() {
+    let sb = Sandbox::new();
+    let (_repo, col) = committed(&sb);
+    for name in ["a.yml", "b.yml", "c.yml"] {
+        write(&col, name, "mine\n");
+    }
+    let bin = Meddled {
+        error: || TrashError::Missing,
+        ..Meddled::new(col.join("other.txt"), "", 2)
+    };
+    let paths = ["a.yml", "b.yml", "c.yml"];
+    let done = discard(&col, &paths, &bin, &sb.options()).expect("discards");
+    let got = undo_discard(&col, &done, &bin, &sb.options());
+    assert_eq!(read(&col, "a.yml"), b"mine\n");
+    assert_eq!(read(&col, "b.yml"), b"b\n");
+    assert_eq!(
+        got.expect_err("refused").to_string(),
+        "the trash could not give back b.yml: it is no longer in the trash; \
+         your version of c.yml is still in the trash"
+    );
+}
+
+#[test]
+fn an_edit_saved_into_gits_copy_during_an_undo_is_kept_and_named() {
+    let sb = Sandbox::new();
+    let (_repo, col) = committed(&sb);
+    write(&col, "a.yml", "mine\n");
+    let bin = Meddled::new(col.join("other.txt"), "", NEVER);
+    let done = discard(&col, &["a.yml"], &bin, &sb.options()).expect("discards");
+    bin.hold(&col.join("a.yml"));
+    let got = undo_discard(&col, &done, &bin, &sb.options());
+    assert_eq!(read(&col, "a.yml"), b"mine\n");
+    let aside = set_aside(&col);
+    assert_eq!(read(&col, &aside), b"edited\n");
+    assert_eq!(
+        got.expect_err("stops").to_string(),
+        format!("a.yml is back as it was before the discard; an edit made meanwhile is in {aside}")
+    );
+}
+
+#[test]
+fn an_edit_in_gits_copy_is_named_when_the_trash_failed_too() {
+    let sb = Sandbox::new();
+    let (_repo, col) = committed(&sb);
+    write(&col, "a.yml", "mine\n");
+    let bin = Meddled::new(col.join("a.yml"), "theirs\n", 1);
+    let done = discard(&col, &["a.yml"], &bin, &sb.options()).expect("discards");
+    bin.hold(&col.join("a.yml"));
+    let got = undo_discard(&col, &done, &bin, &sb.options());
+    assert_eq!(read(&col, "a.yml"), b"theirs\n");
+    let aside = set_aside(&col);
+    assert_eq!(read(&col, &aside), b"edited\n");
+    assert_eq!(
+        got.expect_err("refused").to_string(),
+        format!(
+            "the trash could not give back a.yml: no way back; an edit made meanwhile is in \
+             {aside}; your version of a.yml is still in the trash"
+        )
+    );
 }

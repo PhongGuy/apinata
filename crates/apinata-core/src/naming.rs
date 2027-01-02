@@ -195,20 +195,22 @@ pub(crate) fn create_unique_numbered<T>(
 /// Bruno's `getUniqueRenamePath`: `desired` in `place`, else the first free suffixed sibling. The
 /// source itself counts as free, so renaming to the same name is not a collision, even where that
 /// name is read as settings. Any other entry takes its name, also a link that leads to the source
-/// or nowhere.
+/// or nowhere, and so does a path that `held` accepts, whatever the disk says.
 pub(crate) fn unique_rename_target(
     source: &Path,
     place: NewPlace<'_>,
     desired: &str,
+    held: &dyn Fn(&ItemPath) -> bool,
 ) -> io::Result<Destination> {
     let free = |name: &str| {
         let to = place.dir.join(name);
-        if to != source && (place.is_reserved(name) || !is_free(source, &to)?) {
+        let item = place.parent.join(name);
+        let taken = || place.is_reserved(name) || item.as_ref().is_some_and(held);
+        if to != source && (taken() || !is_free(source, &to)?) {
             return Ok(None);
         }
-        let item = place.parent.join(name).map(Destination);
         let invalid = || io::Error::new(ErrorKind::InvalidData, "not an item's file name");
-        item.map(Some).ok_or_else(invalid)
+        item.map(|item| Some(Destination(item))).ok_or_else(invalid)
     };
     if let Some(found) = free(desired)? {
         return Ok(found);
@@ -362,7 +364,7 @@ mod tests {
         let root = ItemPath::root();
         let target = |source: &Path, name: &str| {
             let place = NewPlace::new(dir.path(), &root);
-            let found = unique_rename_target(source, place, name).expect("a target");
+            let found = unique_rename_target(source, place, name, &|_| false).expect("a target");
             found.path().as_str().to_owned()
         };
         assert_eq!(target(&a, "c.yml"), "c.yml");
@@ -379,7 +381,7 @@ mod tests {
         let (root, sub) = (ItemPath::root(), ItemPath::new("sub").expect("path"));
         let target = |parent: &ItemPath, source: &str, name: &str| {
             let place = NewPlace::new(dir.path(), parent);
-            let found = unique_rename_target(&dir.path().join(source), place, name);
+            let found = unique_rename_target(&dir.path().join(source), place, name, &|_| false);
             found.expect("a target").path().as_str().to_owned()
         };
         assert_eq!(target(&root, "a.yml", "Workspace.yml"), "Workspace 1.yml");

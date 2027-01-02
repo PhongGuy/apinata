@@ -122,10 +122,10 @@ fn a_rename_refused_for_its_name_keeps_redo(cx: &mut TestAppContext) {
     assert_eq!(steps(cx, &h), (false, true));
 }
 
-// The name inside the folder is written before the read-only root refuses the directory's.
+// The read-only root refuses the folder's new name, so no file differs from what redo expects.
 #[cfg(unix)]
 #[gpui_kit::test]
-fn a_rename_that_stops_halfway_ends_redo(cx: &mut TestAppContext) {
+fn a_rename_the_disk_refuses_keeps_redo(cx: &mut TestAppContext) {
     let h = dropped_and_undone(cx);
     let before = bytes(&h);
     let _g = ModeGuard::set(&h.root, 0o555);
@@ -133,8 +133,8 @@ fn a_rename_that_stops_halfway_ends_redo(cx: &mut TestAppContext) {
         return; // running as root: permissions do not block writes
     }
     rename(cx, &h, "users", "People");
-    assert_ne!(bytes(&h), before, "the name was written");
-    assert_eq!(steps(cx, &h), (false, false));
+    assert_eq!(bytes(&h), before);
+    assert_eq!(steps(cx, &h), (false, true));
 }
 
 #[gpui_kit::test]

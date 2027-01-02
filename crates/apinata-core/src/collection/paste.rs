@@ -11,6 +11,7 @@ use super::tree::{
 use super::{Collection, CopyReceipt, FOLDER_FILE, Folder, LoadedItem, sort_lists, walk};
 use crate::document::{Document, create_text, set_value};
 use crate::error::TreeError;
+use crate::in_place::Kind;
 use crate::item_path::ItemPath;
 use crate::js::js_trim;
 use crate::naming::{NewPlace, create_unique, create_unique_numbered, numbered_apart, suffixed};
@@ -405,7 +406,7 @@ impl Collection {
                 if let Some(disk) = disk
                     && let Err(e) = sync_dir(disk, &dir_path)
                 {
-                    let _ = fs::remove_file(&path);
+                    self.take_back(target, &path, Kind::File);
                     return Err(e);
                 }
                 source.wrote(own, kept.as_ref(), &[]);
@@ -530,10 +531,23 @@ impl Collection {
         let written = child(parent, &path)
             .and_then(|item| write_dir((&path, &item), body, copy.children, disk));
         if let Err(e) = written {
-            let _ = fs::remove_dir_all(&path);
+            self.take_back(parent, &path, Kind::Folder);
             return Err(e);
         }
         Ok((path, kept))
+    }
+
+    /// Remove the file or folder a failed paste made at `path` in the folder `parent`. It stays
+    /// when it is no longer in place; the caller reports the error that led here.
+    fn take_back(&self, parent: &ItemPath, path: &Path, kind: Kind) {
+        let Ok(item) = child(parent, path) else {
+            return;
+        };
+        let spot = self.spot(&item, kind);
+        let _ = match kind {
+            Kind::File => spot.remove_file(),
+            Kind::Folder => spot.remove_dir_all(),
+        };
     }
 
     /// Load the file just written at `path` into the folder `parent`, as opening would: one that

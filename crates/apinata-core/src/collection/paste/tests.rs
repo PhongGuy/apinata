@@ -300,3 +300,46 @@ fn a_paste_for_a_cut_fails_when_its_copy_does_not_load() {
     // The original is deleted once a paste succeeds, so a lost copy must not count as one.
     assert!(matches!(pasted, Err(TreeError::Io { .. })), "{pasted:?}");
 }
+
+/// A disk whose directories are swapped for a link to `outside` before the sync fails.
+#[cfg(unix)]
+struct Swaps {
+    dir: PathBuf,
+    outside: PathBuf,
+}
+
+#[cfg(unix)]
+impl Disk for Swaps {
+    fn sync_file(&self, _: &File) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn sync_dir(&self, _: &Path) -> io::Result<()> {
+        if fs::symlink_metadata(&self.dir)?.is_dir() {
+            fs::rename(&self.dir, self.dir.with_extension("kept"))?;
+            std::os::unix::fs::symlink(&self.outside, &self.dir)?;
+        }
+        Err(ErrorKind::StorageFull.into())
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_paste_removes_nothing_behind_a_swapped_folder() {
+    let (_from, c) = collection(&["f/y.yml", "x.yml"]);
+    for rel in ["f", "x.yml"] {
+        let (to, mut target) = collection(&["t/old/z.yml"]);
+        // The outside folder has a file and a folder of the very names the copy got.
+        let (outside, _) = collection(&["f/y.yml", "x.yml"]);
+        let (source, _) = c.paste_source(&ip(rel)).expect("source").for_cut();
+        let disk = Swaps {
+            dir: to.path().join("t"),
+            outside: outside.path().to_path_buf(),
+        };
+        (target.paste_onto(&disk, &ip("t"), &source)).expect_err("the sync failed");
+        for kept in ["f/y.yml", "x.yml"] {
+            assert!(outside.path().join(kept).exists(), "{rel}: {kept} is kept");
+        }
+        assert!(to.path().join("t.kept").join(rel).exists());
+    }
+}

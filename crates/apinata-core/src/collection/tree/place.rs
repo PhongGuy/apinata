@@ -50,12 +50,12 @@ impl Collection {
     /// `record` holds for it and its siblings. `record` names items by where they were, so the
     /// entry at `to` is the item's own. Returns the item's new path.
     ///
-    /// Fails before any write with `NotFound` for an unknown item or folder, `InvalidMove` for
-    /// the root or a path under the item, `Taken` when anything is at `to`, and `Conflict` when
-    /// a file to rewrite changed on disk. Also fails before any write with `ChangedOnDisk`,
-    /// `TargetChangedOnDisk`, `UnsafeName` or `Io` as [`Collection::move_item`] does, whether or
-    /// not the item goes to another path. `Renumber` means the item is at `to` but its name or a
-    /// seq could not be written.
+    /// Fails before any write with `NotFound` for an unknown item or folder, `InvalidMove` for the
+    /// root or a path under the item, `Taken` when anything is at `to` or the tree holds another
+    /// item there, and `Conflict` when a file to rewrite changed on disk. Also fails before any
+    /// write with `ChangedOnDisk`, `TargetChangedOnDisk`, `UnsafeName` or `Io` as
+    /// [`Collection::move_item`] does, whether or not the item goes to another path. `Renumber`
+    /// means the item is at `to` but its name or a seq could not be written.
     pub fn place(
         &mut self,
         item: &ItemPath,
@@ -79,7 +79,9 @@ impl Collection {
         self.check_move(item, &dir, kind)?;
         let new = to.to_path(&self.root);
         let old = item.to_path(&self.root);
-        if !is_free(&old, &new).map_err(|e| io_error(&new, e))? {
+        // An item kept for its unsaved edits has its path too, though the disk has nothing there.
+        let held = to != item && self.exists(to);
+        if held || !is_free(&old, &new).map_err(|e| io_error(&new, e))? {
             return Err(TreeError::Taken { path: new });
         }
         // Each recorded item by where it is now: the placed item is still at `item`.
@@ -139,7 +141,7 @@ impl Collection {
         self.folder(path).map(|f| f.name())
     }
 
-    fn write_name(&mut self, path: &ItemPath, name: &str) -> Result<(), TreeError> {
+    pub(super) fn write_name(&mut self, path: &ItemPath, name: &str) -> Result<(), TreeError> {
         if let Some(r) = self.request_mut(path) {
             let doc = r.document_mut();
             return Ok(doc.write_info("name", Some(Value::from(name)), INFO_ORDER)?);

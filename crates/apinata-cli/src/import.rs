@@ -14,8 +14,8 @@ use apinata_core::import::{
     ImportError, ImportNote, ImportReport, ImportSource, RequestFormat, SourceError, SourceFetch,
     SpecLocation, TakeSpec, UpdateOptions, UpdateSummary, add_environment, add_global_environment,
     add_request, apply_update, claim_secret_names, classify_source, default_import_name,
-    ensure_folder, fetch_source, parse_collections, parse_environments, parse_postman_export,
-    parse_request, place_items, plan_update, read_reason, recorded_spec, store_request_secrets,
+    fetch_source, parse_collections, parse_environments, parse_postman_export, parse_request,
+    place_in_folder, plan_update, read_reason, recorded_spec, store_request_secrets,
     write_collection,
 };
 use apinata_core::{
@@ -552,24 +552,9 @@ fn import_into_folder(args: &CollectionArgs) -> anyhow::Result<Imported> {
         ));
     }
     let segments: Vec<String> = target.as_str().split('/').map(str::to_owned).collect();
-    // The topmost folder this run creates, so a failed placement can take back exactly that.
-    let created = (1..=segments.len())
-        .map(|n| root.join(segments[..n].join("/")))
-        .find(|dir| std::fs::symlink_metadata(dir).is_err());
-    let take_back = || {
-        if let Some(dir) = &created {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    };
-    let folder = ensure_folder(&mut collection, &segments).inspect_err(|_| take_back())?;
     let secrets = secret_store(args.no_keychain);
-    let placed = match place_items(&mut collection, &folder, &bundle, secrets.as_ref()) {
-        Ok(placed) => placed,
-        Err(e) => {
-            take_back();
-            return Err(e.into());
-        }
-    };
+    let placed = place_in_folder(&mut collection, &segments, &bundle, secrets.as_ref())?;
+    let folder = placed.folder;
     // Core reports items relative to the folder; the user sees them from the collection root.
     let mut report = placed.report;
     report.items = report

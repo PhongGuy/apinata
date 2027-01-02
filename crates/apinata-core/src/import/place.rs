@@ -17,8 +17,10 @@ use super::{
     ImportBundle, ImportError, ImportNote, ImportReport, ImportedCollection, ImportedScripts,
 };
 use crate::collection::{Collection, FOLDER_FILE, ROOT_FILE};
+use crate::document::{hash_bytes, read_regular};
 use crate::edit::{AuthSpec, KeyValue, Variable};
 use crate::error::TreeError;
+use crate::in_place::Kind;
 use crate::item_path::ItemPath;
 use crate::secrets::SecretStore;
 
@@ -44,7 +46,7 @@ pub enum PlaceError {
     /// A bundle's own folder could not be created inside `into`.
     #[error("{0}")]
     Folder(TreeError),
-    /// A bundle's items could not be written; that bundle's folder was removed.
+    /// A bundle's items could not be written; that bundle's folder was removed if still in place.
     #[error("cannot write the imported items: {0}")]
     Items(ImportError),
 }
@@ -78,12 +80,32 @@ fn place_each(
         match place_items(collection, &folder, bundle, secrets) {
             Ok(one) => placed.push(one),
             Err(e) => {
-                let _ = fs::remove_dir_all(collection.root().join(folder.as_str()));
+                let _ = collection.spot(&folder, Kind::Folder).remove_dir_all();
                 return Err(PlaceError::Items(e));
             }
         }
     }
     Ok(placed)
+}
+
+/// [`ensure_folder`], then [`place_items`]. When either fails, the topmost folder this call made
+/// goes again with all in it, and the collection is read again.
+pub fn place_in_folder(
+    collection: &mut Collection,
+    segments: &[String],
+    bundle: &ImportBundle,
+    secrets: &dyn SecretStore,
+) -> Result<Placed, ImportError> {
+    let mut made = None;
+    let placed = make_folders(collection, segments, &mut made)
+        .and_then(|folder| place_items(collection, &folder, bundle, secrets));
+    if placed.is_err()
+        && let Some(made) = made
+    {
+        let _ = collection.spot(&made, Kind::Folder).remove_dir_all();
+        collection.catch_up();
+    }
+    placed
 }
 
 /// The folder at `segments` under the root, created where missing. Fails with
@@ -92,6 +114,16 @@ fn place_each(
 pub fn ensure_folder(
     collection: &mut Collection,
     segments: &[String],
+) -> Result<ItemPath, ImportError> {
+    make_folders(collection, segments, &mut None)
+}
+
+/// [`ensure_folder`], which also puts the topmost folder it creates into `made`, even when it
+/// fails later. The disk name can differ from the segment, so only the creation knows it.
+fn make_folders(
+    collection: &mut Collection,
+    segments: &[String],
+    made: &mut Option<ItemPath>,
 ) -> Result<ItemPath, ImportError> {
     let bad = |problem: String| ImportError::Folder { problem };
     let io_error = |path: &Path, source: io::Error| ImportError::Io {
@@ -118,6 +150,7 @@ pub fn ensure_folder(
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 folder = collection.create_folder(&folder, segment)?;
+                made.get_or_insert_with(|| folder.clone());
             }
             Err(e) => return Err(io_error(&path, e)),
         }
@@ -139,7 +172,7 @@ pub fn ensure_folder(
 /// `Environment` when there is none), its value in `secrets`, or noted as not stored. A name
 /// already in the folder is refused with [`ImportError::Exists`] and nothing is written. An
 /// OpenAPI bundle also records the folder's baseline, which lets a later update find its
-/// requests. A failure removes what this call wrote and nothing else.
+/// requests. A failure removes what this call wrote, as far as it is still in place.
 pub fn place_items(
     collection: &mut Collection,
     folder: &ItemPath,
@@ -176,12 +209,9 @@ pub fn place_items(
         report.notes.retain(|n| n.detail != skip.detail);
     }
     let dest = collection.root().join(folder.as_str());
-    let settings_file = settings_path(collection, folder);
     let mut undo = Undo {
         copied: Vec::new(),
-        settings: fs::read(&settings_file)
-            .ok()
-            .map(|bytes| (settings_file, bytes)),
+        settings: None,
         environments: Vec::new(),
     };
     if let Err(source) = copy_items(staged.root(), &report.items, &dest, &mut undo.copied) {
@@ -193,8 +223,10 @@ pub fn place_items(
     }
     // The copied files are not in the tree yet.
     collection.catch_up();
+    let before = SettingsBefore::read(settings_path(collection, folder));
     match write_root(collection, folder, &root) {
         Ok(file) => {
+            undo.settings = before.zip(settings_hash(collection, folder));
             let notes = placed(&root.notes, file);
             report.notes.splice(0..0, notes);
         }
@@ -266,31 +298,96 @@ pub fn place_items(
     })
 }
 
-/// What a failed placement takes back: the copied top-level paths, the settings file's bytes
-/// before it was written, and the environments it added with their stored secrets.
+/// What a failed placement takes back: the copied top-level paths, the settings file once it was
+/// written, with the hash of what it then held, and the environments it added with their stored
+/// secrets.
 struct Undo {
-    copied: Vec<PathBuf>,
-    settings: Option<(PathBuf, Vec<u8>)>,
+    copied: Vec<(PathBuf, Kind)>,
+    settings: Option<(SettingsBefore, u64)>,
     environments: Vec<String>,
 }
 
 impl Undo {
     fn run(&self, collection: &mut Collection, secrets: &dyn SecretStore) {
-        for path in &self.copied {
-            let _ = if path.is_dir() {
-                fs::remove_dir_all(path)
-            } else {
-                fs::remove_file(path)
+        // What lies behind a folder that was swapped meanwhile is not this import's, so each step
+        // asks the disk again and leaves it alone.
+        for (path, kind) in &self.copied {
+            let Some(item) = collection.item_path(path) else {
+                continue;
+            };
+            let spot = collection.spot(&item, *kind);
+            let _ = match kind {
+                Kind::File => spot.remove_file(),
+                Kind::Folder => spot.remove_dir_all(),
             };
         }
-        if let Some((path, bytes)) = &self.settings {
-            let _ = fs::write(path, bytes);
+        if let Some((before, written)) = &self.settings {
+            before.restore(collection, *written);
         }
         for name in &self.environments {
             let _ = collection.delete_environment(name, secrets);
         }
         collection.catch_up();
     }
+}
+
+/// A folder's settings file right before a placement wrote it.
+struct SettingsBefore {
+    path: PathBuf,
+    /// The file with every link resolved, since a user may have linked it on purpose.
+    target: PathBuf,
+    /// `None` when there was no file.
+    bytes: Option<Vec<u8>>,
+}
+
+impl SettingsBefore {
+    /// `None` when it can't be told what is there, so nothing is restored later.
+    fn read(path: PathBuf) -> Option<SettingsBefore> {
+        let (target, bytes) = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let dir = path.parent()?.canonicalize().ok()?;
+                (dir.join(path.file_name()?), None)
+            }
+            _ => (path.canonicalize().ok()?, Some(read_regular(&path).ok()?)),
+        };
+        Some(SettingsBefore {
+            path,
+            target,
+            bytes,
+        })
+    }
+
+    /// Brings the file back to this state, but only while it is the same file and still holds
+    /// what hashes to `written`. Anything else there is somebody's own work.
+    fn restore(&self, collection: &Collection, written: u64) {
+        let Some(item) = collection.item_path(&self.path) else {
+            return;
+        };
+        let spot = collection.spot(&item, Kind::File);
+        let is_ours = spot.check().is_ok()
+            && self.path.canonicalize().is_ok_and(|now| now == self.target)
+            && read_regular(&self.path).is_ok_and(|now| hash_bytes(&now) == written);
+        if !is_ours {
+            return;
+        }
+        match &self.bytes {
+            Some(bytes) => {
+                let _ = fs::write(&self.path, bytes);
+            }
+            None => {
+                let _ = spot.remove_file();
+            }
+        }
+    }
+}
+
+/// The hash of what `folder`'s settings file held when it was last read or written.
+fn settings_hash(collection: &Collection, folder: &ItemPath) -> Option<u64> {
+    if folder.is_root() {
+        return collection.file().document().loaded_hash();
+    }
+    let file = collection.folder(folder)?.file()?;
+    file.document().loaded_hash()
 }
 
 /// The imported root's own settings and notes, which a placement writes onto the folder.
@@ -368,12 +465,12 @@ fn write_root(
 
 /// Copy the listed `items` of a staged collection into `dest`, whatever their names start with.
 /// What the staging made for itself, such as its root file, is no item and stays behind. Each
-/// top-level path made is pushed on `copied` so a failure can undo it.
+/// top-level path made is pushed on `copied`, with what it is, so a failure can undo it.
 fn copy_items(
     staged: &Path,
     items: &[ItemPath],
     dest: &Path,
-    copied: &mut Vec<PathBuf>,
+    copied: &mut Vec<(PathBuf, Kind)>,
 ) -> io::Result<()> {
     // A folder is copied whole, so the first part of each path is enough.
     let names: BTreeSet<&str> = items.iter().filter_map(|i| i.segments().next()).collect();
@@ -384,8 +481,9 @@ fn copy_items(
         if fs::symlink_metadata(&to).is_ok() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
-        copied.push(to.clone());
-        copy_tree(&staged.join(name), &to)?;
+        let from = staged.join(name);
+        copied.push((to.clone(), Kind::of(from.is_dir())));
+        copy_tree(&from, &to)?;
     }
     Ok(())
 }
@@ -402,3 +500,6 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
         fs::copy(from, to).map(|_| ())
     }
 }
+
+#[cfg(test)]
+mod tests;
