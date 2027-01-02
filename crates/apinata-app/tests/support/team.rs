@@ -6,7 +6,7 @@ use crate::git_support::Sandbox;
 use apinata_app::persist::Paths;
 use apinata_app::watch::set::notify_factory;
 use apinata_core::team::{Account, Binding, Role, ServerUrl, TeamStore, token_key};
-use apinata_core::{MemoryStore, SecretStore};
+use apinata_core::{GitOptions, MemoryStore, SecretStore};
 use gpui_kit::TestAppContext;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -165,10 +165,21 @@ pub fn team_started_on(
     s
 }
 
-/// Team mode on `s` as `role` with copies under `<files>/conflicts/b1`, settled after its start pull.
+/// [`start_team_with`] the sandbox's options.
 pub fn start_team_as(
     cx: &mut TestAppContext,
     sb: &Sandbox,
+    s: &Started,
+    role: Role,
+    debounce: std::time::Duration,
+) {
+    start_team_with(cx, sb.options(), s, role, debounce);
+}
+
+/// Team mode on `s` as `role` with copies under `<files>/conflicts/b1`, settled after its start pull.
+pub fn start_team_with(
+    cx: &mut TestAppContext,
+    options: GitOptions,
     s: &Started,
     role: Role,
     debounce: std::time::Duration,
@@ -181,7 +192,7 @@ pub fn start_team_as(
         Identity::new("Ada", "ada@example.com"),
         role,
     )
-    .base_options(sb.options())
+    .base_options(options)
     .debounce_unclamped(debounce);
     let root = s.root.clone();
     // A loop being replaced may still be committing the last change. The app only replaces a

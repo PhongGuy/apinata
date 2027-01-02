@@ -377,6 +377,30 @@ fn a_submodule_set_back_is_told(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_submodule_set_back_again_is_told_again(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), collection());
+    let bare = shared_origin(&sb, col.path());
+    let ids = sb.left_behind_submodule(col.path(), "sub");
+    let sub = col.path().join("sub");
+    let to = |ago, id: &String| sb.git_ago(ago, &sub, &["checkout", "-q", id]);
+    to(5000, &ids[2]);
+    to(4000, &ids[0]);
+    let s = app(cx, &sb, &col);
+    let before = toasts(cx, &s);
+    start_team_with(cx, sb.options_ago(3000), &s, Role::Write, FAST);
+    wait_for(cx, "the notice", |cx| toasts(cx, &s) > before);
+    // Forward again, which a commit takes without a word.
+    to(2000, &ids[2]);
+    save(cx, &sb, &bare, &s, "b.yml");
+    assert_eq!(sb.git(&bare, &["rev-parse", "main:sub"]).trim(), ids[2]);
+    assert_eq!(toasts(cx, &s), before + 1);
+    to(1000, &ids[0]);
+    save(cx, &sb, &bare, &s, "c.yml");
+    assert_eq!(sb.git(&bare, &["rev-parse", "main:sub"]).trim(), ids[0]);
+    assert_eq!(toasts(cx, &s), before + 2);
+}
+
+#[gpui_kit::test]
 fn a_later_repository_is_told_without_the_one_told_before(cx: &mut TestAppContext) {
     let (sb, col) = (Sandbox::new(), collection());
     let bare = shared_origin(&sb, col.path());

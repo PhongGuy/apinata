@@ -3761,6 +3761,9 @@ impl Workspace {
             true => Default::default(),
             false => (status.left_out.clone(), status.submodules.clone()),
         };
+        // Each time a submodule is set back is news of its own, so once its name is gone from the
+        // status it is told again.
+        let behind = status.submodules.behind.clone();
         team.status = status;
         let settled = !rewriting(&team.status.state);
         let ask = settled && std::mem::take(&mut team.ask_renames);
@@ -3787,6 +3790,9 @@ impl Workspace {
                 root: root.to_path_buf(),
             });
         }
+        (self.told_left_out).retain(|(of, name, told)| {
+            *told != Told::Behind || of != root || behind.contains(name)
+        });
         let mut keep_new = |names: &mut Vec<String>, told| {
             names.retain(|n| (self.told_left_out).insert((root.to_path_buf(), n.clone(), told)));
         };
