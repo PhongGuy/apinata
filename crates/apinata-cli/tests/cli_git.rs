@@ -1040,8 +1040,8 @@ fn commit_all_leaves_a_passed_submodule_out_and_its_name_takes_it() {
     let note = format!(
         "note: Left out: col/sub. This submodule is at another commit than your branch has, and it \
          isn't clear that you chose that. To get your branch's version, run `git submodule update \
-         --init --recursive --checkout` in {}. If you made commits in it, put them on a branch first. To \
-         commit your version instead, run `git add` with its name.\n",
+         --init --recursive --checkout` with its name in {}. If you made commits in it, put them on a \
+         branch first. To commit your version instead, run `git add` with its name.\n",
         top.trim_end()
     );
     assert_eq!(stderr(&commit(&["--all"])), note);

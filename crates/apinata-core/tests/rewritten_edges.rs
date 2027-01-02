@@ -1244,9 +1244,9 @@ fn a_named_command_asks_to_push_what_a_submodule_has() {
         let push = "\nFirst commit and push what you changed in the submodule sub or in a submodule \
                     inside it, copy the files there that git ignores to a folder outside your \
                     collection's git repository, and run git submodule update --init --recursive \
-                    --checkout in the top folder of your git repository: the command would put one \
-                    or more files in its place, and there may be commits that your branch's version \
-                    lacks.\n";
+                    --checkout with its name in the top folder of your git repository: the command \
+                    would put one or more files in its place, and there may be commits that your \
+                    branch's version lacks.\n";
         // By then nothing of mine is in there that is nowhere else.
         let next = if emptied {
             "Then move everything in sub to"
@@ -1258,7 +1258,14 @@ fn a_named_command_asks_to_push_what_a_submodule_has() {
         let push = ["push", "-q", "origin", "HEAD:refs/heads/mine"];
         sb.git(&col.join("sub"), &push);
         let allow = "protocol.file.allow=always";
-        let update = ["submodule", "update", "--init", "--recursive", "--checkout"];
+        let update = [
+            "submodule",
+            "update",
+            "--init",
+            "--recursive",
+            "--checkout",
+            "sub",
+        ];
         sb.git(&col, &[&["-c", allow], &update[..]].concat());
         if emptied {
             empty(&sb, &col.join("sub"));

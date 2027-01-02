@@ -27,27 +27,30 @@ pub struct SubmoduleNotes {
 impl SubmoduleNotes {
     /// Says which submodules were left out and what to do. `None` without any.
     pub fn left_out_text(&self) -> Option<String> {
-        let (these, versions, them, yours) = match self.left_out.len() {
+        let (these, versions, names, them, yours) = match self.left_out.len() {
             0 => return None,
             1 => (
                 "This submodule is at another commit",
                 "version",
+                "its name",
                 "it",
                 "your version",
             ),
             _ => (
                 "These submodules are at other commits",
                 "versions",
+                "their names",
                 "them",
                 "your version of one",
             ),
         };
-        // With `--checkout`, since the person's settings can make a plain update merge or do nothing.
+        // With `--checkout`, since the person's settings can make a plain update merge or do nothing,
+        // and named, since it would put back every other submodule too.
         Some(format!(
             "Left out: {}. {these} than your branch has, and it isn't clear that you chose that. To \
              get your branch's {versions}, run `git submodule update --init --recursive --checkout` \
-             in {}. If you made commits in {them}, put them on a branch first. To commit {yours} \
-             instead, run `git add` with its name.",
+             with {names} in {}. If you made commits in {them}, put them on a branch first. To \
+             commit {yours} instead, run `git add` with its name.",
             path_list(&self.left_out),
             self.top.display()
         ))

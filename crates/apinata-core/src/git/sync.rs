@@ -269,16 +269,16 @@ fn move_first_text(paths: &[String], repositories: &[String], submodules: &[Stri
     }
     // Before a folder is emptied, which would break its link to its git folder.
     if !submodules.is_empty() {
-        let (these, them, place) = match submodules {
-            [_] => ("the submodule", "it", "its place"),
-            _ => ("the submodules", "them", "their place"),
+        let (these, them, names, place) = match submodules {
+            [_] => ("the submodule", "it", "its name", "its place"),
+            _ => ("the submodules", "them", "their names", "their place"),
         };
         asks.push(format!(
             "commit and push what you changed in {these} {} or in a submodule inside {them}, copy the \
              files there that git ignores to a folder outside your collection's git repository, and \
-             run git submodule update --init --recursive --checkout in the top folder of your git \
-             repository: the command would put one or more files in {place}, and there may be commits \
-             that your branch's version lacks.",
+             run git submodule update --init --recursive --checkout with {names} in the top folder of \
+             your git repository: the command would put one or more files in {place}, and there may \
+             be commits that your branch's version lacks.",
             path_list(submodules)
         ));
     }

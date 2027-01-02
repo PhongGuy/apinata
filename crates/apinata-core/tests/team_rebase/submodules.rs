@@ -1299,7 +1299,7 @@ fn push_mine(sb: &Sandbox, sub: &Path) {
     sb.git(sub, &["push", "-q", "origin", "HEAD:refs/heads/mine"]);
 }
 
-/// The command that a refusal names.
+/// The command that a refusal names; the submodule's name comes after it.
 const UPDATE: [&str; 7] = [
     "-c",
     ALLOW,
@@ -1310,8 +1310,8 @@ const UPDATE: [&str; 7] = [
     "--checkout",
 ];
 
-fn update_all(sb: &Sandbox, ago: u64, col: &Path) {
-    sb.git_ago(ago, col, &UPDATE);
+fn update(sb: &Sandbox, ago: u64, col: &Path, rel: &str) {
+    sb.git_ago(ago, col, &[&UPDATE[..], &[rel]].concat());
 }
 
 /// A clone whose `sub` has the commit of mine that is returned, and a file `mine.yml`. The team has
@@ -1347,7 +1347,7 @@ fn a_file_for_a_submodule_with_a_commit_of_mine_is_refused() {
             refused(&sb, way, &col, rel, 5000);
             // What the refusal says to do lets it through.
             push_mine(&sb, &sub);
-            update_all(&sb, 4500, &col);
+            update(&sb, 4500, &col, rel);
             go(&sb, way, &col, 4000).unwrap();
             assert_eq!(rev(&sb, &col, "HEAD"), tip);
             assert_eq!(text(&col, file), "theirs\n");
@@ -1390,7 +1390,7 @@ fn a_file_for_a_submodule_that_cannot_be_compared_is_refused() {
         PULLS[0](&sb, &col, &sb.options_ago(6000));
         a_file_for(&sb, "sub", "sub");
         refused(&sb, way, &col, "sub", 5000);
-        update_all(&sb, 4500, &col);
+        update(&sb, 4500, &col, "sub");
         go(&sb, way, &col, 4000).unwrap();
         assert_eq!(text(&col, "sub"), "theirs\n");
     }
@@ -1419,7 +1419,7 @@ fn a_file_for_a_submodule_with_a_commit_of_mine_further_in_is_refused() {
                 push_mine(&sb, &sub);
             }
             push_mine(&sb, &inner);
-            update_all(&sb, 4500, &col);
+            update(&sb, 4500, &col, "sub");
             go(&sb, way, &col, 4000).unwrap();
             assert_eq!(rev(&sb, &col, "HEAD"), tip);
             assert_eq!(text(&col, "sub"), "theirs\n");
@@ -1481,7 +1481,7 @@ fn a_hidden_commit_of_mine_two_levels_in_is_refused() {
         refused(&sb, way, &col, "sub", 5000);
         assert_eq!(rev(&sb, &deep, "HEAD"), mine);
         push_mine(&sb, &deep);
-        update_all(&sb, 4500, &col);
+        update(&sb, 4500, &col, "sub");
         go(&sb, way, &col, 4000).unwrap();
         assert_eq!(text(&col, "sub"), "theirs\n");
         assert_eq!(rev(&sb, &deepest, "mine"), mine);
@@ -1502,13 +1502,17 @@ fn a_folder_for_a_submodule_with_a_commit_of_mine_asks_to_push_first() {
 
         // Without the commit that the text asks for, git stops and the edit stays.
         push_mine(&sb, &sub);
-        assert!(!fed(&sb, &col, &UPDATE, "").status.success());
+        assert!(
+            !fed(&sb, &col, &[&UPDATE[..], &["sub"]].concat(), "")
+                .status
+                .success()
+        );
         assert_eq!(text(&sub, "mine.yml"), "edited\n");
         assert_eq!(rev(&sb, &sub, "HEAD"), mine);
         sb.git_ago(4800, &sub, &["commit", "-q", "-a", "-m", "the edit"]);
         let edit = rev(&sb, &sub, "HEAD");
         push_mine(&sb, &sub);
-        update_all(&sb, 4500, &col);
+        update(&sb, 4500, &col, "sub");
 
         // Nothing of mine but the new file is in there by now.
         assert_eq!(go(&sb, way, &col, 4000), Err(to_move("sub")), "{way}");
@@ -1555,9 +1559,9 @@ fn the_advice_works_whatever_the_update_setting() {
         push_mine(&sb, &col.join("sub"));
         let there = || rev(&sb, &col.join("sub"), "HEAD");
         let wanted = rev(&sb, &col, ":sub");
-        sb.git_ago(4800, &col, &UPDATE[..6]);
+        sb.git_ago(4800, &col, &[&UPDATE[..6], &["sub"]].concat());
         assert_ne!(there(), wanted, "{setting}");
-        update_all(&sb, 4500, &col);
+        update(&sb, 4500, &col, "sub");
         assert_eq!(there(), wanted, "{setting}");
         go(&sb, "rebase", &col, 4000).unwrap();
         assert_eq!(text(&col, "sub"), "theirs\n");
@@ -1624,8 +1628,8 @@ fn the_texts_say_what_happened_and_what_to_do() {
         notes.left_out_text().unwrap(),
         "Left out: sub. This submodule is at another commit than your branch has, and it isn't \
          clear that you chose that. To get your branch's version, run `git submodule update --init \
-         --recursive --checkout` in /repo. If you made commits in it, put them on a branch first. To commit \
-         your version instead, run `git add` with its name."
+         --recursive --checkout` with its name in /repo. If you made commits in it, put them on a \
+         branch first. To commit your version instead, run `git add` with its name."
     );
     assert_eq!(
         notes.behind_text().unwrap(),
@@ -1637,8 +1641,8 @@ fn the_texts_say_what_happened_and_what_to_do() {
         notes.left_out_text().unwrap(),
         "Left out: a, b. These submodules are at other commits than your branch has, and it isn't \
          clear that you chose that. To get your branch's versions, run `git submodule update \
-         --init --recursive --checkout` in /repo. If you made commits in them, put them on a branch first. To \
-         commit your version of one instead, run `git add` with its name."
+         --init --recursive --checkout` with their names in /repo. If you made commits in them, put \
+         them on a branch first. To commit your version of one instead, run `git add` with its name."
     );
     assert_eq!(
         notes.behind_text().unwrap(),
