@@ -97,7 +97,8 @@ pub enum DiscardError {
 /// rename restores its old path and drops its new one. Untracked files only go to the trash.
 /// Refused before any change: a path leaving the collection or under a symlink (`Malformed`),
 /// one git lists no change for, a conflicted one, and, without a usable trash, any file not in
-/// `HEAD`. Without a trash a file in `HEAD` is overwritten and the result is not undoable. A
+/// `HEAD`. A symlink that appears midway ends it too, and what went to the trash comes back where
+/// it can. Without a trash a file in `HEAD` is overwritten and the result is not undoable. A
 /// pull that was cut off is undone before the files are looked at.
 pub fn discard(
     root: &Path,
@@ -114,7 +115,7 @@ pub fn discard(
     for path in paths {
         let path = path.as_ref();
         if under_link(root, path) {
-            return Err(malformed(path, "is behind a symbolic link"));
+            return Err(behind_link(path));
         }
     }
     let _lock = repo_lock(root, REPO_LOCK_WAIT, options)?;
@@ -149,7 +150,7 @@ pub fn discard(
             Some(FileStatus::Modified | FileStatus::Deleted) => touched.push(at(&path, true, true)),
             Some(FileStatus::Renamed { from }) => {
                 if under_link(root, from) {
-                    return Err(malformed(from, "is behind a symbolic link"));
+                    return Err(behind_link(from));
                 }
                 touched.push(at(&path, false, true));
                 touched.push(at(from, true, true));
@@ -176,6 +177,10 @@ pub fn discard(
         path, staged_only, ..
     } in &touched
     {
+        // Asked again, since the wait for the lock and the calls to git gave time for a swap.
+        if under_link(root, path) {
+            return Err(put_back(root, &files, trash, behind_link(path)));
+        }
         let present = on_disk(root, path);
         let trashed = match present && usable {
             true => match trash.trash(&root.join(path)) {
@@ -220,7 +225,8 @@ pub fn discard(
 /// restored copy, which is set aside first and returned if the trash cannot give the version
 /// back, so no path is left empty. Refused with `Changed`, before anything moves, when a path no
 /// longer holds what the discard left there, and with `CannotUndo` when something was dropped
-/// that no trash kept.
+/// that no trash kept. A path under a symlink is `Malformed`, and the undo stops there when one
+/// appears midway.
 pub fn undo_discard(
     root: &Path,
     discarded: &Discarded,
@@ -233,6 +239,9 @@ pub fn undo_discard(
     }
     let _lock = repo_lock(root, REPO_LOCK_WAIT, options)?;
     for file in &discarded.files {
+        if under_link(root, &file.path) {
+            return Err(behind_link(&file.path));
+        }
         if fingerprint(&root.join(&file.path)).ok() != Some(file.restored) {
             return Err(DiscardError::Changed(file.path.clone()));
         }
@@ -241,6 +250,9 @@ pub fn undo_discard(
         let Some(handle) = &file.trashed else {
             continue;
         };
+        if under_link(root, &file.path) {
+            return Err(behind_link(&file.path));
+        }
         let full = root.join(&file.path);
         let aside = match file.restored {
             Some(_) => {
@@ -250,7 +262,12 @@ pub fn undo_discard(
             }
             None => None,
         };
-        match trash.restore(handle) {
+        let back = trash.restore(handle);
+        // Git's copy then stays where it was set aside, since its path now leads elsewhere.
+        if under_link(root, &file.path) {
+            return Err(behind_link(&file.path));
+        }
+        match back {
             Ok(()) => {
                 if let Some(aside) = aside {
                     fs::remove_file(aside).map_err(GitError::Io)?;
@@ -267,6 +284,9 @@ pub fn undo_discard(
     // Git's copy of a file that had nothing on disk goes once every trashed version is back.
     for file in &discarded.files {
         if file.trashed.is_none() && file.restored.is_some() {
+            if under_link(root, &file.path) {
+                return Err(behind_link(&file.path));
+            }
             fs::remove_file(root.join(&file.path)).map_err(GitError::Io)?;
         }
     }
@@ -317,7 +337,7 @@ fn fingerprint(path: &Path) -> io::Result<Option<[u8; 32]>> {
 }
 
 // After `cause`, every trashed file whose path is free again comes back; the error names any
-// that stayed in the trash.
+// that stayed in the trash, as one whose folder is a link by now does.
 fn put_back(
     root: &Path,
     files: &[DiscardedFile],
@@ -326,7 +346,9 @@ fn put_back(
 ) -> DiscardError {
     let stranded: Vec<PathBuf> = (files.iter())
         .filter_map(|f| Some((f, f.trashed.as_ref()?)))
-        .filter(|(f, handle)| on_disk(root, &f.path) || trash.restore(handle).is_err())
+        .filter(|(f, handle)| {
+            under_link(root, &f.path) || on_disk(root, &f.path) || trash.restore(handle).is_err()
+        })
         .map(|(f, _)| f.path.clone())
         .collect();
     match stranded.is_empty() {
@@ -341,6 +363,10 @@ fn put_back(
 fn list(paths: &[PathBuf]) -> String {
     let names: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
     names.join(", ")
+}
+
+fn behind_link(path: &Path) -> DiscardError {
+    malformed(path, "is behind a symbolic link")
 }
 
 fn malformed(path: &Path, why: &str) -> DiscardError {
