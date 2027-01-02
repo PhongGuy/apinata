@@ -90,7 +90,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tokio-util = "=0.7.20"
 bytes = "=1.12.2"
 # Decodes response bodies in core, so the headers the server sent survive.
-async-compression = { version = "=0.4.54", default-features = false, features = ["tokio", "gzip", "zlib", "deflate", "brotli", "zstd"] }
+async-compression = { version = "=0.4.56", default-features = false, features = ["tokio", "gzip", "zlib", "deflate", "brotli", "zstd"] }
 tokio-tungstenite = { version = "=0.30.0", default-features = false }
 # A real Socket.IO server for tests only; never a normal dependency.
 socketioxide = { version = "=0.19.2", default-features = false }
