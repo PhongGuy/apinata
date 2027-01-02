@@ -105,14 +105,15 @@ together() {
 
 # The keyboard layout changes while Enter is down.
 map() {
-  local before layout wrong=0 lost=0
+  local before layout now wrong=0 lost=0
   for layout in dk us dk us; do
     tell reset ready
     before=$(count answered)
     press keydown Return
     sleep 1
     setxkbmap "$layout" 2>/dev/null
-    setxkbmap -query 2>/dev/null | grep -q "layout: *$layout\$" || give_up "the layout did not change"
+    now=$(setxkbmap -query 2>/dev/null | awk '/^layout:/ { print $2 }')
+    [[ $now == "$layout" ]] || give_up "the layout did not change"
     sleep 1
     press keyup Return
     sleep 0.15
