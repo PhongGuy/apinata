@@ -7,6 +7,7 @@ use crate::import::{CollectionOptions, ImportedEnvironment, parse_collections};
 use crate::secrets::{MemoryStore, SecretError, SecretKey};
 use crate::yaml::checked::UNREADABLE;
 use std::path::Path;
+use std::sync::Once;
 use tempfile::TempDir;
 
 const SPEC: &str = r#"{"openapi":"3.0.0","info":{"title":"Shop","version":"1","description":"Docs"},
@@ -14,30 +15,49 @@ const SPEC: &str = r#"{"openapi":"3.0.0","info":{"title":"Shop","version":"1","d
 "paths":{"/a":{"get":{"operationId":"a","responses":{}}},
 "/b":{"get":{"operationId":"b","tags":["t"],"responses":{}}}}}"#;
 
-/// A store that, when it is first given a secret, puts a link to `outside` in the place of `dir`.
-struct Swaps {
+/// A store that runs `change` when it is first given a secret, which is after the placement wrote
+/// the folder's settings and before it fails.
+struct Meanwhile<F> {
     store: MemoryStore,
-    dir: PathBuf,
-    outside: PathBuf,
+    once: Once,
+    change: F,
 }
 
-impl SecretStore for Swaps {
+impl<F: Fn()> Meanwhile<F> {
+    fn new(change: F) -> Self {
+        Meanwhile {
+            store: MemoryStore::new(),
+            once: Once::new(),
+            change,
+        }
+    }
+}
+
+impl<F: Fn() + Send + Sync> SecretStore for Meanwhile<F> {
     fn get(&self, key: &SecretKey) -> Result<Option<String>, SecretError> {
         self.store.get(key)
     }
     fn set(&self, key: &SecretKey, value: &str) -> Result<(), SecretError> {
-        if fs::symlink_metadata(&self.dir).is_ok_and(|m| m.is_dir()) {
-            fs::rename(&self.dir, self.dir.with_extension("kept")).expect("set aside");
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(&self.outside, &self.dir).expect("symlink");
-            #[cfg(windows)]
-            std::os::windows::fs::symlink_dir(&self.outside, &self.dir).expect("symlink");
-        }
+        self.once.call_once(&self.change);
         self.store.set(key, value)
     }
     fn delete(&self, key: &SecretKey) -> Result<(), SecretError> {
         self.store.delete(key)
     }
+}
+
+fn link_folder(target: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, at).expect("symlink");
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(target, at).expect("symlink");
+}
+
+fn link_file(target: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, at).expect("symlink");
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(target, at).expect("symlink");
 }
 
 /// One environment that is written with its secret, and one whose file can't be.
@@ -97,11 +117,11 @@ fn keeps_the_outside(place: impl FnOnce(&mut Collection, &ImportBundle, &dyn Sec
     }
     let before = names(outside.path());
     assert!(before.len() > 1, "{before:?}");
-    let store = Swaps {
-        store: MemoryStore::new(),
-        dir: dir.path().join("Shop"),
-        outside: outside.path().to_path_buf(),
-    };
+    let at = dir.path().join("Shop");
+    let store = Meanwhile::new(|| {
+        fs::rename(&at, at.with_extension("kept")).expect("set aside");
+        link_folder(outside.path(), &at);
+    });
     place(&mut c, &bundle, &store);
     assert!(dir.path().join("Shop.kept").exists(), "it was swapped");
     assert_eq!(names(outside.path()), before);
@@ -167,4 +187,83 @@ fn a_failed_import_into_new_folders_removes_nothing_behind_a_swapped_one() {
         ensure_folder(c, &segments[..1]).expect("folder");
         place_in_folder(c, &segments, bundle, store).expect_err("the second environment");
     });
+}
+
+/// Fails to place the bundle into `Shop`. `before` gets the path of its `folder.yml` first, and
+/// `change` gets it once the import has written its own settings there.
+fn fails_while(before: impl Fn(&Path), change: impl Fn(&Path) + Send + Sync) -> (TempDir, PathBuf) {
+    let (dir, mut c) = collection();
+    let shop = c.create_folder(&ItemPath::root(), "Shop").expect("folder");
+    let file = dir.path().join("Shop/folder.yml");
+    before(&file);
+    c.catch_up();
+    let store = Meanwhile::new(|| {
+        assert!(read(&file).contains("Docs"), "the import wrote it");
+        change(&file);
+    });
+    place_items(&mut c, &shop, &failing_bundle(), &store).expect_err("the second environment");
+    assert!(store.once.is_completed(), "it was changed");
+    (dir, file)
+}
+
+fn read(file: &Path) -> String {
+    fs::read_to_string(file).expect("read")
+}
+
+fn remove(file: &Path) {
+    fs::remove_file(file).expect("remove");
+}
+
+const THEIRS: &str = "info:\n  name: theirs\n  type: folder\n";
+
+#[test]
+fn a_failed_placement_keeps_an_edit_made_meanwhile() {
+    let edit = |file: &Path| fs::write(file, THEIRS).expect("write");
+    let (_dir, file) = fails_while(|_| {}, edit);
+    assert_eq!(read(&file), THEIRS);
+    // Settings that the import made are no longer its own once they were edited.
+    let (_dir, file) = fails_while(remove, edit);
+    assert_eq!(read(&file), THEIRS);
+}
+
+#[test]
+fn a_failed_placement_does_not_bring_deleted_settings_back() {
+    let (_dir, file) = fails_while(|_| {}, remove);
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_failed_placement_writes_nothing_through_settings_that_became_a_link() {
+    let outside = TempDir::new().expect("tempdir");
+    let other = outside.path().join("other.yml");
+    // The file behind the link has the import's own text, so only the link tells them apart.
+    let (_dir, file) = fails_while(
+        |_| {},
+        |file| {
+            fs::rename(file, &other).expect("move");
+            link_file(&other, file);
+        },
+    );
+    assert!(read(&other).contains("Docs"));
+    assert!(file.is_symlink());
+}
+
+#[test]
+fn a_failed_placement_removes_the_settings_it_made() {
+    let (_dir, file) = fails_while(remove, |_| {});
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_failed_placement_restores_settings_that_were_a_link_before() {
+    let outside = TempDir::new().expect("tempdir");
+    let mine = outside.path().join("mine.yml");
+    let link = |file: &Path| {
+        remove(file);
+        fs::write(&mine, THEIRS).expect("write");
+        link_file(&mine, file);
+    };
+    let (_dir, file) = fails_while(link, |_| {});
+    assert_eq!(read(&mine), THEIRS);
+    assert!(file.is_symlink());
 }

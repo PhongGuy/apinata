@@ -17,6 +17,7 @@ use super::{
     ImportBundle, ImportError, ImportNote, ImportReport, ImportedCollection, ImportedScripts,
 };
 use crate::collection::{Collection, FOLDER_FILE, ROOT_FILE};
+use crate::document::{hash_bytes, read_regular};
 use crate::edit::{AuthSpec, KeyValue, Variable};
 use crate::error::TreeError;
 use crate::in_place::Kind;
@@ -208,12 +209,9 @@ pub fn place_items(
         report.notes.retain(|n| n.detail != skip.detail);
     }
     let dest = collection.root().join(folder.as_str());
-    let settings_file = settings_path(collection, folder);
     let mut undo = Undo {
         copied: Vec::new(),
-        settings: fs::read(&settings_file)
-            .ok()
-            .map(|bytes| (settings_file, bytes)),
+        settings: None,
         environments: Vec::new(),
     };
     if let Err(source) = copy_items(staged.root(), &report.items, &dest, &mut undo.copied) {
@@ -225,8 +223,10 @@ pub fn place_items(
     }
     // The copied files are not in the tree yet.
     collection.catch_up();
+    let before = SettingsBefore::read(settings_path(collection, folder));
     match write_root(collection, folder, &root) {
         Ok(file) => {
+            undo.settings = before.zip(settings_hash(collection, folder));
             let notes = placed(&root.notes, file);
             report.notes.splice(0..0, notes);
         }
@@ -298,11 +298,12 @@ pub fn place_items(
     })
 }
 
-/// What a failed placement takes back: the copied top-level paths, the settings file's bytes
-/// before it was written, and the environments it added with their stored secrets.
+/// What a failed placement takes back: the copied top-level paths, the settings file once it was
+/// written, with the hash of what it then held, and the environments it added with their stored
+/// secrets.
 struct Undo {
     copied: Vec<(PathBuf, Kind)>,
-    settings: Option<(PathBuf, Vec<u8>)>,
+    settings: Option<(SettingsBefore, u64)>,
     environments: Vec<String>,
 }
 
@@ -320,17 +321,73 @@ impl Undo {
                 Kind::Folder => spot.remove_dir_all(),
             };
         }
-        if let Some((path, bytes)) = &self.settings
-            && let Some(item) = collection.item_path(path)
-            && collection.spot(&item, Kind::File).check().is_ok()
-        {
-            let _ = fs::write(path, bytes);
+        if let Some((before, written)) = &self.settings {
+            before.restore(collection, *written);
         }
         for name in &self.environments {
             let _ = collection.delete_environment(name, secrets);
         }
         collection.catch_up();
     }
+}
+
+/// A folder's settings file right before a placement wrote it.
+struct SettingsBefore {
+    path: PathBuf,
+    /// The file with every link resolved, since a user may have linked it on purpose.
+    target: PathBuf,
+    /// `None` when there was no file.
+    bytes: Option<Vec<u8>>,
+}
+
+impl SettingsBefore {
+    /// `None` when it can't be told what is there, so nothing is restored later.
+    fn read(path: PathBuf) -> Option<SettingsBefore> {
+        let (target, bytes) = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let dir = path.parent()?.canonicalize().ok()?;
+                (dir.join(path.file_name()?), None)
+            }
+            _ => (path.canonicalize().ok()?, Some(read_regular(&path).ok()?)),
+        };
+        Some(SettingsBefore {
+            path,
+            target,
+            bytes,
+        })
+    }
+
+    /// Brings the file back to this state, but only while it is the same file and still holds
+    /// what hashes to `written`. Anything else there is somebody's own work.
+    fn restore(&self, collection: &Collection, written: u64) {
+        let Some(item) = collection.item_path(&self.path) else {
+            return;
+        };
+        let spot = collection.spot(&item, Kind::File);
+        let is_ours = spot.check().is_ok()
+            && self.path.canonicalize().is_ok_and(|now| now == self.target)
+            && read_regular(&self.path).is_ok_and(|now| hash_bytes(&now) == written);
+        if !is_ours {
+            return;
+        }
+        match &self.bytes {
+            Some(bytes) => {
+                let _ = fs::write(&self.path, bytes);
+            }
+            None => {
+                let _ = spot.remove_file();
+            }
+        }
+    }
+}
+
+/// The hash of what `folder`'s settings file held when it was last read or written.
+fn settings_hash(collection: &Collection, folder: &ItemPath) -> Option<u64> {
+    if folder.is_root() {
+        return collection.file().document().loaded_hash();
+    }
+    let file = collection.folder(folder)?.file()?;
+    file.document().loaded_hash()
 }
 
 /// The imported root's own settings and notes, which a placement writes onto the folder.
