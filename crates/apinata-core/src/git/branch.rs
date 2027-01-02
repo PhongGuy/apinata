@@ -1323,7 +1323,7 @@ enum Mode {
 const SWITCH: &str = "switch";
 
 /// The step that switches to the branch `local`. With `alone` git must not move the folders of
-/// submodules along, as a setting may ask for: where one is changed, or comes back to its copy, that
+/// submodules along, as a setting may ask for: where one is changed, or has a copy here already, that
 /// would take a commit or an edit of the person's out of sight.
 fn switch_step(local: &str, alone: bool) -> Vec<String> {
     let alone: &[&str] = if alone {

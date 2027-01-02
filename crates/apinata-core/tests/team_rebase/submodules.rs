@@ -1234,7 +1234,8 @@ fn to_move(path: &str) -> String {
     format!("{path}, to be moved")
 }
 
-/// Goes to the team's commit by `way`. An error is the submodule that a refusal names.
+/// Goes to the team's commit by `way`. An error is the submodule that a refusal names, or what else
+/// went wrong.
 fn go(sb: &Sandbox, way: &str, col: &Path, ago: u64) -> Result<(), String> {
     let (copies, flag) = (sb.path().join("copies"), CancelFlag::new());
     let opts = sb.options_ago(ago);
@@ -1263,7 +1264,7 @@ fn go(sb: &Sandbox, way: &str, col: &Path, ago: u64) -> Result<(), String> {
                 Err(SwitchError::SubmoduleInTheWay { path }) => Err(path),
                 Err(SwitchError::RepositoryInTheWay { path, .. }) => Err(to_move(&path)),
                 Err(SwitchError::WouldOverwrite { paths }) => Err(to_move(&paths.join(", "))),
-                Err(other) => panic!("{way}: {other:?}"),
+                Err(other) => Err(format!("{way}: {other:?}")),
             };
         }
     };
@@ -1272,7 +1273,7 @@ fn go(sb: &Sandbox, way: &str, col: &Path, ago: u64) -> Result<(), String> {
         Err(SyncError::SubmoduleInTheWay { path }) => Err(path),
         Err(SyncError::RepositoryInTheWay { path, .. }) => Err(to_move(&path)),
         Err(SyncError::InTheWay { paths }) => Err(to_move(&paths.join(", "))),
-        Err(other) => panic!("{way}: {other:?}"),
+        Err(other) => Err(format!("{way}: {other:?}")),
     }
 }
 
@@ -1679,21 +1680,45 @@ fn a_submodule_comes_back_to_its_own_copy() {
     }
 }
 
+/// The team takes `sub` out of the branch, and out of `.gitmodules` unless it stays `listed` there,
+/// and I pull that. My copy stays.
+fn taken_out(sb: &Sandbox, col: &Path, listed: bool) {
+    on_main(sb, |seed| {
+        sb.git(seed, &["update-index", "--force-remove", "sub"]);
+        if !listed {
+            sb.git(seed, &["update-index", "--force-remove", ".gitmodules"]);
+        }
+    });
+    pull_by_hand(sb, 7000, col);
+}
+
+/// The team brings `sub` back at the commit `to`; returns the new tip.
+fn brought_back(sb: &Sandbox, to: &str) -> String {
+    on_main(sb, |seed| {
+        sb.git(seed, &["add", ".gitmodules"]);
+        add_submodule(sb, seed, "sub", to);
+    })
+}
+
 /// With the setting `submodule.recurse` git would reset the folder of a submodule that is new to the
-/// branch. My commit or my edit in it has to stay, also when the copy is at the team's commit.
+/// branch, without a word where `.gitmodules` didn't list it. My commit or my edit in it has to stay,
+/// also when the copy is at the team's commit.
 #[test]
 fn a_submodule_that_comes_back_leaves_what_is_mine_in_its_copy() {
     let mut lost = Vec::new();
     for recurse in ["false", "true"] {
-        for (committed, to) in [(true, 2), (false, 2), (false, 1)] {
+        for (committed, to, listed) in [
+            (true, 2, false),
+            (false, 2, false),
+            (true, 2, true),
+            (false, 2, true),
+            (false, 1, true),
+        ] {
             for way in MOVES {
                 let sb = Sandbox::new();
                 let (col, ids) = shared_submodule(&sb, "sub");
                 let sub = col.join("sub");
-                on_main(&sb, |seed| {
-                    sb.git(seed, &["update-index", "--force-remove", "sub"]);
-                });
-                pull_by_hand(&sb, 7000, &col);
+                taken_out(&sb, &col, listed);
                 if committed {
                     write(&sub, "mine.yml", "mine\n");
                     sb.git(&sub, &["add", "mine.yml"]);
@@ -1703,11 +1728,14 @@ fn a_submodule_that_comes_back_leaves_what_is_mine_in_its_copy() {
                 }
                 let before = (rev(&sb, &sub, "HEAD"), snapshot(&sub));
                 sb.git(&col, &["config", "submodule.recurse", recurse]);
-                let tip = on_main(&sb, |seed| add_submodule(&sb, seed, "sub", &ids[to]));
+                let tip = brought_back(&sb, &ids[to]);
                 let got = go(&sb, way, &col, 5000);
-                let case = format!("{way}, recurse {recurse}, committed {committed}, to {to}");
+                let case = format!(
+                    "{way}, recurse {recurse}, committed {committed}, to {to}, listed {listed}"
+                );
+                let commit = rev(&sb, &sub, "HEAD") == before.0;
                 if got.is_err() || (rev(&sb, &sub, "HEAD"), snapshot(&sub)) != before {
-                    lost.push(format!("{case}: {got:?}"));
+                    lost.push(format!("{case}: {got:?}, my commit is there: {commit}"));
                     continue;
                 }
                 assert_eq!(rev(&sb, &col, "HEAD"), tip, "{case}");
@@ -1720,6 +1748,81 @@ fn a_submodule_that_comes_back_leaves_what_is_mine_in_its_copy() {
         }
     }
     assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// The team moves the submodule to another folder while I am on a branch without it. Git would drive
+/// both folders from one git folder, and check the team's commit out over mine.
+#[test]
+fn a_submodule_that_comes_to_another_folder_leaves_my_copy_alone() {
+    let mut lost = Vec::new();
+    for way in MOVES {
+        let sb = Sandbox::new();
+        let (col, ids) = shared_submodule(&sb, "sub");
+        let sub = col.join("sub");
+        taken_out(&sb, &col, true);
+        write(&sub, "mine.yml", "mine\n");
+        sb.git(&sub, &["add", "mine.yml"]);
+        sb.git_ago(6000, &sub, &["commit", "-q", "-m", "mine"]);
+        let before = (rev(&sb, &sub, "HEAD"), snapshot(&sub));
+        sb.git(&col, &["config", "submodule.recurse", "true"]);
+        on_main(&sb, |seed| {
+            let path = ["submodule.sub.path", "lib/sub"];
+            sb.git(
+                seed,
+                &[&["config", "-f", ".gitmodules"][..], &path].concat(),
+            );
+            sb.git(seed, &["add", ".gitmodules"]);
+            add_submodule(&sb, seed, "lib/sub", &ids[2]);
+        });
+        let got = go(&sb, way, &col, 5000);
+        if got.is_err() || (rev(&sb, &sub, "HEAD"), snapshot(&sub)) != before {
+            lost.push(format!("{way}: {got:?}"));
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// Without its `.git` the copy is a folder of files, which a switch carries over.
+#[test]
+fn a_submodule_that_comes_to_a_folder_with_files_leaves_them() {
+    for way in &MOVES[3..] {
+        let sb = Sandbox::new();
+        let (col, ids) = shared_submodule(&sb, "sub");
+        taken_out(&sb, &col, false);
+        fs::remove_file(col.join("sub/.git")).unwrap();
+        write(&col, "sub/s.yml", "mine\n");
+        sb.git(&col, &["config", "submodule.recurse", "true"]);
+        let tip = brought_back(&sb, &ids[2]);
+        go(&sb, way, &col, 5000).unwrap();
+        assert_eq!(rev(&sb, &col, "HEAD"), tip);
+        assert_eq!(text(&col, "sub/s.yml"), "mine\n", "{way}");
+    }
+}
+
+/// Where nothing of mine is in the way, the setting still does what it is for.
+#[test]
+fn recursion_still_fills_a_submodule_that_comes_back() {
+    for empty_folder in [false, true] {
+        let sb = Sandbox::new();
+        let (col, ids) = shared_submodule(&sb, "sub");
+        sb.git(&col, &["branch", "-q", "plain", "HEAD^"]);
+        sb.git(&col, &["config", "submodule.recurse", "true"]);
+        for (ago, name) in [(5000, "plain"), (4000, "main")] {
+            let rows = branches(&col, &sb.options()).unwrap();
+            let mut rows = rows.iter();
+            let row = rows.find(|row| row.local.as_deref() == Some(name)).unwrap();
+            switch_branch(&col, row, &sb.options_ago(ago)).unwrap();
+            if name == "plain" {
+                assert!(!col.join("sub").exists());
+                if empty_folder {
+                    fs::create_dir(col.join("sub")).unwrap();
+                }
+            }
+        }
+        assert_eq!(text(&col, "sub/s.yml"), "1\n");
+        assert_eq!(rev(&sb, &col.join("sub"), "HEAD"), ids[1]);
+        assert!(clean(&sb, &col));
+    }
 }
 
 /// A linked worktree keeps its submodules in a git folder of its own.

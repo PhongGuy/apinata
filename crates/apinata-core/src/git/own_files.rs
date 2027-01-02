@@ -162,8 +162,7 @@ pub(super) fn lost_to_a_command(
 /// track here, which git itself does without a word in and around submodules, and
 /// `RepositoryInTheWay` when it would write into a git repository of its own. `SubmoduleInTheWay`
 /// when it would replace a submodule that may have a commit of the person's. Changes nothing. Returns
-/// whether a submodule comes to a folder that is a repository already: the switch then has to leave
-/// the folders of submodules alone, or git would reset what is there.
+/// whether the switch has to leave the folders of submodules alone, as [`may_reset_a_copy`] says.
 pub(super) fn refuse_switch(
     root: &Path,
     target: &str,
@@ -177,9 +176,9 @@ pub(super) fn refuse_switch(
         let top = settle::top_folder(root, opts).map_err(from_git)?;
         let moved = moved(&top, &head, target, opts)?;
         let stop = stopped_by(&top, &moved, By::Switch, opts)?;
-        Ok((stop, comes_to_a_repository(&top, &moved)?))
+        Ok((stop, may_reset_a_copy(&top, &moved, opts)?))
     };
-    let (stop, comes) = look().map_err(|e| match e {
+    let (stop, alone) = look().map_err(|e| match e {
         SyncError::Io(e) => SwitchError::Io(e),
         SyncError::Busy { lock } => SwitchError::Busy { lock },
         SyncError::Failed { stderr } => SwitchError::Failed { stderr },
@@ -188,7 +187,7 @@ pub(super) fn refuse_switch(
         },
     })?;
     match stop {
-        None => Ok(comes),
+        None => Ok(alone),
         Some(Stop::Repository(Mixed {
             path,
             submodule,
@@ -374,14 +373,25 @@ fn is_our_submodule(top: &Path, rel: &Path, opts: &GitOptions) -> Result<bool, S
     Ok(tree.is_some() && tree == real(at))
 }
 
-/// Whether a submodule that is new to the branch comes to a folder that is a repository.
-fn comes_to_a_repository(top: &Path, moved: &Moved) -> Result<bool, SyncError> {
-    for new in moved.new.iter().filter(|new| new.arrives.is_some()) {
-        if is_repository(top, &new.rel)? {
-            return Ok(true);
+/// Whether git could reset something of the person's if it filled the folders of submodules that are
+/// new to the branch. One may hold something already, and a repository that git doesn't track may be
+/// the same submodule under another path: git would then drive both from one git folder.
+fn may_reset_a_copy(top: &Path, moved: &Moved, opts: &GitOptions) -> Result<bool, SyncError> {
+    let arriving: Vec<&New> = moved.new.iter().filter(|n| n.arrives.is_some()).collect();
+    for new in &arriving {
+        match fs::read_dir(top.join(&new.rel)) {
+            Ok(mut inside) if inside.next().is_some() => return Ok(true),
+            Ok(_) => {}
+            Err(e) if twins::not_there(&e) => {}
+            Err(e) => return Err(no_look(&new.rel, &e)),
         }
     }
-    Ok(false)
+    if arriving.is_empty() {
+        return Ok(false);
+    }
+    let args = ["ls-files", "--others", "--exclude-standard", "-z"];
+    let listed = printed(&args, top, opts).map_err(from_git)?;
+    Ok(!nested::repositories(&listed).is_empty())
 }
 
 /// The submodules that files would replace or go into although they, or one inside them, may have a
