@@ -143,7 +143,7 @@ pub(super) struct Look {
     /// The branch moved past these, or it can't be told who moved.
     left: Vec<Vec<u8>>,
     moved: Vec<Moved>,
-    /// Deleted, or replaced by something else.
+    /// Deleted, replaced by something else, or listed without a commit: all the person's doing.
     gone: Vec<Vec<u8>>,
 }
 
@@ -564,7 +564,8 @@ fn field<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
     Some(field)
 }
 
-/// Takes the output of `diff-files` apart: the submodules at another commit, and those gone.
+/// Takes the output of `diff-files` apart: the submodules at another commit, and those that are gone
+/// or that the index lists without a commit.
 fn differing(out: &[u8]) -> Result<(Vec<Moved>, Vec<Vec<u8>>), GitError> {
     let (mut moved, mut gone, mut rest) = (Vec::new(), Vec::new(), out);
     while !rest.is_empty() {
@@ -576,8 +577,14 @@ fn differing(out: &[u8]) -> Result<(Vec<Moved>, Vec<Vec<u8>>), GitError> {
         }
         let path = field(&mut rest).ok_or_else(unknown)?.to_vec();
         let parts: Vec<&[u8]> = meta.split(|&b| b == b' ').collect();
-        let &[b":160000", mode, id, _, letter] = parts.as_slice() else {
-            return Err(unknown());
+        let (mode, id, letter) = match parts.as_slice() {
+            &[b":160000", mode, id, _, letter] => (mode, id, letter),
+            // Listed by `git add -N`, without a commit. The person named it, so a commit takes it.
+            [b":000000", _, _, _, b"A"] => {
+                gone.push(path);
+                continue;
+            }
+            _ => return Err(unknown()),
         };
         if (mode, letter) == (b"160000", b"M") {
             moved.push(Moved {
@@ -974,6 +981,17 @@ mod tests {
         assert!(moved.is_empty() && gone.is_empty());
         let short = format!(":160000 160000 {I} {none} M\0a\0\0");
         assert!(differing(short.as_bytes()).is_err(), "no commit for it");
+        // `git add -N` leaves an entry without a commit, and only this letter goes with it.
+        let (moved, gone) =
+            differing(format!(":000000 160000 {none} {none} A\0own\0\0").as_bytes()).unwrap();
+        assert!(moved.is_empty() && gone == [b"own".to_vec()]);
+        for odd in [
+            ":000000 160000 {none} {none} M",
+            ":100644 160000 {none} {none} T",
+        ] {
+            let odd = odd.replace("{none}", &none);
+            assert!(differing(format!("{odd}\0own\0\0").as_bytes()).is_err());
+        }
     }
 
     #[test]

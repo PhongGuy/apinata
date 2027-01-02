@@ -884,6 +884,38 @@ fn with_reftable_storage_the_teams_submodule_stays() {
     }
 }
 
+/// `git add -N` lists the folder without a commit. I named it, so it is mine to send.
+#[test]
+fn a_repository_listed_by_add_n_is_taken_beside_a_submodule_left_behind() {
+    for file_instead in [false, true] {
+        let sb = Sandbox::new();
+        let (col, ids) = passed(&sb, "d/sub");
+        let own = super::nested::repository(&sb, &col, "d/own");
+        let at = rev(&sb, &own, "HEAD");
+        sb.git(&col, &["add", "-N", "d/own"]);
+        if file_instead {
+            fs::remove_dir_all(&own).unwrap();
+            write(&col, "d/own", "a file\n");
+        }
+        let want = match file_instead {
+            true => "100644 blob ",
+            false => &format!("160000 commit {at}"),
+        };
+        for folder in [".", "d"] {
+            let done = stage(&col, &[folder], &sb.options_ago(5000)).unwrap();
+            assert_eq!(done.submodules.left_out, ["d/sub"]);
+            assert!(done.submodules.behind.is_empty() && done.repositories.is_empty());
+            assert_eq!(staged(&sb, &col), ["d/new.yml", "d/own"]);
+            sb.git_ago(4900, &col, &["reset", "-q"]);
+            sb.git(&col, &["add", "-N", "d/own"]);
+        }
+        save(&sb, 4000, &col);
+        let entry = sb.git(&col, &["ls-tree", "HEAD", "d/own"]);
+        assert!(entry.starts_with(want), "{entry}");
+        assert_eq!(rev(&sb, &col, "HEAD:d/sub"), ids[2]);
+    }
+}
+
 /// What the next commit would change, hidden submodules included.
 fn staged(sb: &Sandbox, col: &Path) -> Vec<String> {
     let args = [
