@@ -10,7 +10,8 @@ use crate::config_file::FolderFile;
 use crate::document::{DiskState, Document, set_value};
 use crate::error::{DiskAction, KeptName, TreeError};
 use crate::in_place::{
-    BlockedBy, Kind, Refusal, Spot, check_folders, check_target, is_listed, restore_blocker,
+    BlockedBy, Kind, Refusal, Spot, check_folders, check_target, is_free, is_listed,
+    restore_blocker,
 };
 use crate::item_path::ItemPath;
 use crate::js::js_trim;
@@ -779,13 +780,16 @@ impl Collection {
     }
 
     /// Set the display name of the request or folder at `item`, writing it at once; unsaved
-    /// edits stay unsaved. With `rename_file` the file or directory is then renamed to the
+    /// edits stay unsaved. With `rename_file` the file or directory is first renamed to the
     /// sanitised name, with Bruno's numeric suffix when that is taken. Returns the item's path.
     ///
     /// Fails with `InvalidMove` for the root, `NotFound` for an unknown or opaque item,
     /// `InvalidName` for a blank or unusable name (one the ignore rule hides included), and
-    /// `Conflict` or `Io` when a write fails. Also fails before any write with `ChangedOnDisk` or
-    /// `UnsafeName` as [`Collection::delete`] does, whether or not the file name is to change.
+    /// `Conflict`, `Io` or `Refused` when the rename or the write fails. Also fails before any
+    /// write with `ChangedOnDisk` or `UnsafeName` as [`Collection::delete`] does, whether or not
+    /// the file name is to change. A failed rename changes nothing, except with `NameNotWritten`:
+    /// the item has its new path then, but still the old name inside, as the file name could not
+    /// be put back.
     pub fn rename(
         &mut self,
         item: &ItemPath,
@@ -809,7 +813,7 @@ impl Collection {
                 kept: None,
             });
         }
-        // Every name check runs before the first write.
+        // Every name check runs before the disk changes.
         let target_name = match (rename_file, is_request) {
             (false, _) => None,
             (true, true) => Some(format!("{}.yml", request_stem(name)?)),
@@ -819,29 +823,62 @@ impl Collection {
         if let Some(target_name) = &target_name {
             self.refuse_hidden(&old.with_file_name(target_name), name)?;
         }
-        // Asked before the name is written, which would go through a swapped folder or an old
-        // spelling too, so also when the file keeps its name.
+        // Writing the name would go through a swapped folder or an old spelling too, so this is
+        // also asked when the file keeps its name.
         let kind = Kind::of(!is_request);
         let checked = self.spot(item, kind).check();
         checked.map_err(|refusal| self.refused(refusal, item, DiskAction::Renamed))?;
-        if is_request {
-            let request = self.request_mut(item).ok_or_else(not_found)?;
-            let doc = request.document_mut();
-            doc.write_info("name", Some(Value::from(name)), INFO_ORDER)?;
-        } else {
-            let folder = self.folder_mut(item).ok_or_else(not_found)?;
-            write_folder(folder, Some(name), None)?;
-        }
         let Some(target_name) = target_name else {
+            self.write_name(item, name)?;
             return Ok(item.clone());
         };
+        // Everything that can be asked is asked before the disk changes.
+        self.check_name_writable(item)?;
         let dir = parent.to_path(&self.root);
         let target = unique_rename_target(&old, NewPlace::new(&dir, &parent), &target_name)
             .map_err(|e| io_error(&old, e))?;
-        if target.path() != item {
-            self.rename_on_disk(item, &target, kind, DiskAction::Renamed)?;
+        if target.path() == item {
+            self.write_name(item, name)?;
+            return Ok(item.clone());
         }
-        Ok(target.path().clone())
+        self.rename_on_disk(item, &target, kind, DiskAction::Renamed)?;
+        let renamed = target.path().clone();
+        let Err(source) = self.write_name(&renamed, name) else {
+            return Ok(renamed);
+        };
+        // The name was not written, so the file name goes back too, if nothing took it.
+        let new = renamed.to_path(&self.root);
+        let back = is_free(&new, &old).unwrap_or(false)
+            && self
+                .rename_on_disk(
+                    &renamed,
+                    &Destination::put_back(item),
+                    kind,
+                    DiskAction::Renamed,
+                )
+                .is_ok();
+        Err(if back {
+            source.rebased(&new, &old)
+        } else {
+            TreeError::NameNotWritten {
+                moved: renamed,
+                folder: !is_request,
+                source: Box::new(source),
+            }
+        })
+    }
+
+    /// The refusals that writing a name into the file of `item` would give, as far as they can be
+    /// told without writing. A folder without a `folder.yml` passes while none has appeared.
+    fn check_name_writable(&self, item: &ItemPath) -> Result<(), TreeError> {
+        if let Some(folder) = self.folder(item) {
+            check_folder_loaded(folder)?;
+        }
+        self.check_folder_files(&[(item.clone(), 0)])?;
+        if let Some(doc) = self.seq_file(item) {
+            doc.check_writable()?;
+        }
+        Ok(())
     }
 
     /// Whether `item` is a request file in a known folder that failed to load: a load error
@@ -1795,6 +1832,15 @@ impl Collection {
     }
 }
 
+/// Refuses a folder whose `folder.yml` failed to load, since a write would replace it.
+fn check_folder_loaded(folder: &Folder) -> Result<(), TreeError> {
+    if !folder.file_broken {
+        return Ok(());
+    }
+    let source = std::io::Error::new(ErrorKind::InvalidData, "folder.yml does not load");
+    Err(io_error(&folder.path.join(FOLDER_FILE), source))
+}
+
 /// Write a folder's name or seq into its `folder.yml`. Without one on disk, Bruno's minimal
 /// file is created (`info` plus an empty `request`); an unsaved draft keeps its edits on top.
 /// A `folder.yml` that failed to load is never replaced (`Io`, `InvalidData`).
@@ -1803,11 +1849,8 @@ fn write_folder(
     name: Option<&str>,
     seq: Option<u64>,
 ) -> Result<(), TreeError> {
+    check_folder_loaded(folder)?;
     let path = folder.path.join(FOLDER_FILE);
-    if folder.file_broken {
-        let source = std::io::Error::new(ErrorKind::InvalidData, "folder.yml does not load");
-        return Err(io_error(&path, source));
-    }
     if let Some(file) = folder
         .file
         .as_mut()

@@ -1053,8 +1053,8 @@ pub enum NoticeKind {
     },
     /// A move left this item and every number in its folder as they were.
     Unmoved(ItemPath),
-    /// The move or rename of this item failed and may have written some of its files. The
-    /// command's `Failed` follows.
+    /// The move of this item failed and may have written some of its files. The command's
+    /// `Failed` follows.
     Halfway(ItemPath),
     /// A request or folder was deleted from the app.
     Deleted(ItemPath),

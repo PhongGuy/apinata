@@ -68,3 +68,96 @@ fn a_new_request_is_not_taken_back_from_behind_a_swapped_folder() {
     );
     assert!(outside.path().join("y.yml").exists());
 }
+
+/// The item, the file that holds its name, and where both are after a rename to `new`.
+const CASES: [(&str, &str, &str, &str); 2] = [
+    ("x.yml", "x.yml", "new.yml", "new.yml"),
+    ("f", "f/folder.yml", "new", "new/folder.yml"),
+];
+
+/// Lets another program write the file at `at` right before the first rename, after everything
+/// was asked, and runs `next` for each rename after that.
+fn edited_before_the_rename(
+    at: PathBuf,
+    mut next: impl FnMut() -> std::io::Result<()> + 'static,
+) -> hook::Set {
+    let mut first = true;
+    hook::set(move |_| {
+        if std::mem::take(&mut first) {
+            return fs::write(&at, "info:\n  name: theirs\n");
+        }
+        next()
+    })
+}
+
+#[test]
+fn a_name_that_cannot_be_written_puts_the_file_name_back() {
+    for (item, file, new, _) in CASES {
+        let (dir, mut c) = collection();
+        let _hook = edited_before_the_rename(dir.path().join(file), || Ok(()));
+        let err = c.rename(&ip(item), "new", true).expect_err("a conflict");
+        // The error names the file where it is, not where it was for a moment.
+        assert!(
+            matches!(&err, TreeError::Conflict { path } if *path == dir.path().join(file)),
+            "{err:?}"
+        );
+        assert!(dir.path().join(file).exists() && !dir.path().join(new).exists());
+        assert!(c.request(&ip(item)).is_some() || c.folder(&ip(item)).is_some());
+    }
+}
+
+#[test]
+fn a_file_name_that_cannot_go_back_is_reported_with_the_new_place() {
+    for (item, file, new, new_file) in CASES {
+        let (dir, mut c) = collection();
+        let busy = || Err(std::io::Error::other("busy"));
+        let _hook = edited_before_the_rename(dir.path().join(file), busy);
+        let err = c.rename(&ip(item), "new", true).expect_err("not written");
+        let what = if item == "f" { "folder" } else { "file" };
+        let start =
+            format!("the {what} is now `{new}`, but the name inside it is still the old one: ");
+        assert!(err.to_string().starts_with(&start), "{err}");
+        let TreeError::NameNotWritten { moved, source, .. } = err else {
+            panic!("{err:?}")
+        };
+        assert_eq!(moved, ip(new));
+        assert!(
+            matches!(&*source, TreeError::Conflict { path } if *path == dir.path().join(new_file)),
+            "{source:?}"
+        );
+        // The tree follows the disk.
+        assert!(c.request(&ip(new)).is_some() || c.folder(&ip(new)).is_some());
+        assert!(c.request(&ip(item)).is_none() && c.folder(&ip(item)).is_none());
+    }
+}
+
+// With every rename failing, only a check that comes before the first one can name the fault.
+#[test]
+fn a_name_that_cannot_be_written_is_found_before_any_rename() {
+    for (item, file, text) in [
+        ("x.yml", "x.yml", X),
+        ("f", "f/folder.yml", F),
+        ("bare", "bare/folder.yml", F),
+        ("broken", "", ""),
+    ] {
+        let (dir, _) = collection();
+        for folder in ["bare", "broken"] {
+            fs::create_dir(dir.path().join(folder)).expect("mkdir");
+        }
+        fs::write(dir.path().join("broken/folder.yml"), "info: [").expect("write");
+        let mut c = Collection::open(dir.path()).expect("opens");
+        if !file.is_empty() {
+            let theirs = text.replace("name: ", "name: their ");
+            fs::write(dir.path().join(file), theirs).expect("write");
+        }
+        let _hook = hook::set(|_| Err(std::io::Error::other("a rename was tried")));
+        let err = c.rename(&ip(item), "new", true).expect_err("refused");
+        match &err {
+            TreeError::Conflict { path } => assert_eq!(*path, dir.path().join(file)),
+            TreeError::Io { source, .. } if item == "broken" => {
+                assert_eq!(source.to_string(), "folder.yml does not load");
+            }
+            _ => panic!("{item}: {err:?}"),
+        }
+    }
+}

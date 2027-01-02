@@ -1346,6 +1346,20 @@ pub enum TreeError {
         /// Why the renumbering stopped.
         source: Box<TreeError>,
     },
+    /// A rename gave the file or folder its new name, but the name inside could not be written,
+    /// and the old file name could not be put back.
+    #[error(
+        "the {} is now `{moved}`, but the name inside it is still the old one: {source}",
+        if *folder { "folder" } else { "file" }
+    )]
+    NameNotWritten {
+        /// Where the item is now.
+        moved: ItemPath,
+        /// Whether it is a folder.
+        folder: bool,
+        /// Why the name was not written.
+        source: Box<TreeError>,
+    },
     /// A move within one folder stopped while its numbers were written, so some may be new.
     #[error("the new order could not be saved in full: {source}")]
     OrderNotSaved {
@@ -1416,6 +1430,19 @@ pub enum TreeError {
         /// The request's kind.
         kind: RequestKind,
     },
+}
+
+impl TreeError {
+    /// The same error after a rename on disk: a file it names under `from` is under `to` now.
+    pub(crate) fn rebased(mut self, from: &Path, to: &Path) -> TreeError {
+        if let TreeError::Conflict { path }
+        | TreeError::Io { path, .. }
+        | TreeError::Refused { path, .. } = &mut self
+        {
+            *path = rebase(path, from, to);
+        }
+        self
+    }
 }
 
 impl From<SaveError> for TreeError {

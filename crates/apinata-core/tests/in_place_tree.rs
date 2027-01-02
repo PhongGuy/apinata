@@ -1856,3 +1856,65 @@ fn a_folder_that_cannot_be_looked_into_blocks_what_is_below_it() {
     assert_eq!(blocker("new.yml"), root);
     assert_eq!(blocker("t/new.yml"), root);
 }
+
+// The last case gets as far as the rename: a folder nobody may write to can still get another
+// name, but the name inside it can't be written, so it goes back.
+#[cfg(unix)]
+#[test]
+fn a_rename_the_disk_refuses_leaves_the_old_name_in_the_file() {
+    use crate::common::ModeGuard;
+    for (item, locked) in [("a.yml", "."), ("f/x.yml", "f"), ("t", "."), ("t", "t")] {
+        let (dir, mut c) = tree();
+        let before = listing(dir.path());
+        let mode = ModeGuard::set(dir.path().join(locked), 0o555);
+        if fs::write(dir.path().join(locked).join("probe"), "").is_ok() {
+            return; // Root may write anyway.
+        }
+        let renamed = c.rename(&ip(item), "new", true);
+        drop(mode);
+        assert_eq!(listing(dir.path()), before, "{item} in {locked}");
+        let err = renamed.expect_err("refused");
+        assert!(matches!(err, TreeError::Io { .. }), "{err:?}");
+        let name = match c.request(&ip(item)) {
+            Some(request) => request.name().to_string(),
+            None => c.folder(&ip(item)).expect("still there").name().to_string(),
+        };
+        assert_ne!(name, "new");
+    }
+}
+
+#[test]
+fn a_conflict_is_found_before_anything_is_renamed() {
+    let theirs = |file: &str| match file {
+        "t/folder.yml" => folder("theirs", 3),
+        _ => request("theirs", 1),
+    };
+    for (item, file) in [("a.yml", "a.yml"), ("t", "t/folder.yml")] {
+        let (dir, mut c) = tree();
+        fs::write(dir.path().join(file), theirs(file)).expect("write");
+        let before = listing(dir.path());
+        let err = c.rename(&ip(item), "new", true).expect_err("a conflict");
+        assert!(
+            matches!(&err, TreeError::Conflict { path } if *path == dir.path().join(file)),
+            "{err:?}"
+        );
+        assert_eq!(listing(dir.path()), before);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_with_a_held_file_keeps_its_name_on_disk_and_inside() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let (dir, mut c) = tree();
+    let before = listing(dir.path());
+    let mut options = fs::OpenOptions::new();
+    let held = options.read(true).share_mode(0);
+    let held = held.open(dir.path().join("f/x.yml")).expect("held");
+    let err = c.rename(&ip("f"), "new", true).expect_err("held");
+    assert!(matches!(err, TreeError::Io { .. }), "{err:?}");
+    drop(held);
+    assert_eq!(listing(dir.path()), before);
+    assert_ne!(c.folder(&ip("f")).expect("still there").name(), "new");
+    assert_eq!(c.rename(&ip("f"), "new", true).expect("renames"), ip("new"));
+}

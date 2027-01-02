@@ -139,7 +139,7 @@ impl Collection {
         self.folder(path).map(|f| f.name())
     }
 
-    fn write_name(&mut self, path: &ItemPath, name: &str) -> Result<(), TreeError> {
+    pub(super) fn write_name(&mut self, path: &ItemPath, name: &str) -> Result<(), TreeError> {
         if let Some(r) = self.request_mut(path) {
             let doc = r.document_mut();
             return Ok(doc.write_info("name", Some(Value::from(name)), INFO_ORDER)?);

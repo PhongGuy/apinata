@@ -660,11 +660,13 @@ fn a_reorder_that_stops_halfway_says_so_before_it_fails(cx: &mut TestAppContext)
     assert_eq!(item, &ip("b.yml"));
 }
 
-// The name inside the folder is written before the read-only root refuses the directory's.
+// The read-only root refuses the folder's new name, and the name inside is only written after it.
 #[cfg(unix)]
 #[gpui_kit::test]
-fn a_rename_that_stops_halfway_says_so_before_it_fails(cx: &mut TestAppContext) {
+fn a_rename_the_disk_refuses_only_fails(cx: &mut TestAppContext) {
     let dir = tree();
+    let file = dir.path().join("admin/folder.yml");
+    let before = std::fs::read_to_string(&file).unwrap();
     let rename = tree_op(TreeOp::Rename {
         item: ip("admin"),
         name: "people".into(),
@@ -673,12 +675,8 @@ fn a_rename_that_stops_halfway_says_so_before_it_fails(cx: &mut TestAppContext) 
     let Some(got) = notices_with_locked(cx, &dir, "", rename) else {
         return;
     };
-    let [NoticeKind::Halfway(item), NoticeKind::Failed { .. }] = got.as_slice() else {
-        panic!("{got:?}")
-    };
-    assert_eq!(item, &ip("admin"));
-    let text = std::fs::read_to_string(dir.path().join("admin/folder.yml")).unwrap();
-    assert!(text.contains("name: people"), "{text}");
+    assert!(matches!(got[..], [NoticeKind::Failed { .. }]), "{got:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
 }
 
 #[gpui_kit::test]

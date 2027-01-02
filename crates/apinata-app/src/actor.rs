@@ -1310,23 +1310,9 @@ impl Actor {
                 let to = if self.collection.is_broken_item(&item) {
                     self.collection.rename_broken_item(&item, &name)
                 } else {
-                    let to = self.collection.rename(&item, &name, rename_file);
-                    // These four always come before the first write, an edited file (`Conflict`)
-                    // among them. Any other may come after it, also `ChangedOnDisk`, which means
-                    // the item was swapped or has its name in another case.
-                    if !matches!(
-                        to,
-                        Ok(_)
-                            | Err(TreeError::NotFound { .. }
-                                | TreeError::InvalidName { .. }
-                                | TreeError::InvalidMove { .. }
-                                | TreeError::Conflict { .. })
-                    ) {
-                        self.halfway(id, &item);
-                    }
-                    to
+                    self.collection.rename(&item, &name, rename_file)
                 };
-                self.moved_to(from, to)
+                self.moved_with_warning(id, from, to)
             }
             TreeOp::RenameCollection { name } => c
                 .rename_collection(&name)
@@ -1350,7 +1336,7 @@ impl Actor {
                     self.halfway(id, &item);
                 }
                 let stayed = matches!(&to, Ok(path) if *path == item);
-                let answer = self.moved_or_renumber_failed(id, from, to)?;
+                let answer = self.moved_with_warning(id, from, to)?;
                 // The record was read before the move, so an equal one means no number changed.
                 let folder = item.parent().unwrap_or_else(ItemPath::root);
                 if stayed
@@ -1370,7 +1356,7 @@ impl Actor {
                     });
                 };
                 let to = self.collection.place(&item, &to, &record);
-                self.moved_or_renumber_failed(id, from, to)
+                self.moved_with_warning(id, from, to)
             }
             TreeOp::SortByName { folder } => match c.sort_by_name(&folder) {
                 Ok(_) => Ok(None),
@@ -1514,10 +1500,10 @@ impl Actor {
         }
     }
 
-    /// Record a move whose result may say the item moved but a sibling could not be renumbered.
-    /// The move still counts and its tabs follow; the renumber failure is one warning notice,
-    /// queued before the move so a batch can fold it into its summary.
-    fn moved_or_renumber_failed(
+    /// Record a move or rename. An item that moved although its name or a sibling's number could
+    /// not be written still counts as moved and its tabs follow; what was not written is one
+    /// warning notice, queued before the move so a batch can fold it into its summary.
+    fn moved_with_warning(
         &mut self,
         id: u64,
         from: Target,
@@ -1525,21 +1511,32 @@ impl Actor {
     ) -> Result<Option<NoticeKind>, NoticeKind> {
         let root = self.collection.root().to_path_buf();
         let relative = |e: &dyn std::fmt::Display| relative_to_root(&e.to_string(), &root);
-        match result {
+        let (moved, warning) = match result {
             Err(TreeError::Renumber { moved, source }) => {
-                let warning = NoticeKind::Warnings(vec![format!(
-                    "Moved, but could not renumber the siblings: {}",
-                    relative(&source)
-                )]);
-                self.notices.push(Notice {
-                    command: id,
-                    kind: warning,
-                });
-                self.moved_to(from, Ok(moved))
+                let why = relative(&source);
+                let text = format!("Moved, but could not renumber the siblings: {why}");
+                (moved, text)
             }
-            Err(e) => Err(failed(&from, relative(&e))),
-            ok => self.moved_to(from, ok),
-        }
+            Err(TreeError::NameNotWritten {
+                moved,
+                folder,
+                source,
+            }) => {
+                let what = if folder { "folder" } else { "file" };
+                let why = relative(&source);
+                let text = format!(
+                    "The {what} is now `{moved}`, but the name inside it is still the old one: {why}"
+                );
+                (moved, text)
+            }
+            Err(e) => return Err(failed(&from, relative(&e))),
+            ok => return self.moved_to(from, ok),
+        };
+        self.notices.push(Notice {
+            command: id,
+            kind: NoticeKind::Warnings(vec![warning]),
+        });
+        self.moved_to(from, Ok(moved))
     }
 
     /// Settle a delete whose result may say the item is gone but a sibling could not be
@@ -3728,3 +3725,6 @@ pub fn relative_to_root(text: &str, root: &Path) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod rename_tests;
