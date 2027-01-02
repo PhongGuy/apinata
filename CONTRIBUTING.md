@@ -108,6 +108,9 @@ How a release is cut, signed and checked is in [RELEASING.md](RELEASING.md).
   cross-check, icon exports and packaging config.
 - `vendor/regress`: our copy of the regex engine, with limits on how long a
   search may run.
+- `vendor/gpui_platform_linux`: our copy of the part of GPUI that talks to
+  Linux desktops, with a fix for how it reads keys on X11.
+  `scripts/vendor-gpui-linux.sh` moves it to a new release.
 - `tools/apinata-pilot`: the gpui-pilot driver for QA, outside the workspace.
 - `tools/script-bundles`: rebuilds the JavaScript libraries bundled for
   request scripts from pinned npm versions.
@@ -151,6 +154,21 @@ cargo from building them one by one. A new test file must be added to
 cargo test -p apinata-core --test integration open::
 ```
 
+The tests press simulated keys, which never show how an X server reports a real
+one. `scripts/key-check.sh` does: it opens a small window on Xvfb, Xorg and
+Xwayland in a container, holds keys down there and lets them go, and counts the
+presses that went wrong. It fails when a held key answered a question or a fresh
+press was lost; the `stall` lines only report what happens when the app stops for
+three seconds. It takes about 12 minutes, needs `podman` and never touches your
+own screen or keyboard.
+CI doesn't run it, so run it when you change `vendor/gpui_platform_linux`, its
+version or `crates/apinata-app/src/key_hold.rs`:
+
+```sh
+scripts/key-check.sh                            # all three servers
+HELD=5 TOGETHER=5 scripts/key-check.sh xvfb     # a quick look
+```
+
 Tests must talk only to `127.0.0.1` and never touch your real keychain, config
 or data directories. CI cross-builds the tests for Windows, so tests that need
 Unix-only helpers carry `#[cfg(unix)]`.
@@ -171,7 +189,7 @@ request:
   the Credential Manager, file locks, links and stopping git.
 
 A separate `advisories` workflow runs `cargo deny check advisories`, and asks
-OSV about the vendored `regress`, when a manifest or lockfile changes, daily and
+OSV about the vendored crates, when a manifest or lockfile changes, daily and
 on demand. It is not a required check.
 
 ## Conventions

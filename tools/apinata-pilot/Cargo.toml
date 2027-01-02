@@ -26,6 +26,7 @@ tempfile = "3"
 # Cargo reads a patch only from the workspace it builds, so the root's entry is repeated here.
 [patch.crates-io]
 regress = { path = "../../vendor/regress" }
+gpui_platform_linux = { path = "../../vendor/gpui_platform_linux" }
 
 # Build the app's dependencies optimised, as the root workspace does.
 [profile.dev.package."*"]

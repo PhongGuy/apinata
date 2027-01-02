@@ -1,0 +1,8 @@
+# The X servers, the key driver and the software renderer `scripts/key-check.sh` runs in.
+# A rolling distribution, so its C library is never older than the one the host linked against.
+FROM docker.io/library/archlinux:latest
+RUN pacman -Syu --noconfirm --needed \
+      xorg-server xorg-server-xvfb xorg-xwayland xf86-video-dummy weston \
+      xdotool xorg-setxkbmap xorg-xset xorg-xdpyinfo \
+      vulkan-swrast vulkan-icd-loader libxkbcommon-x11 libxcb fontconfig freetype2 ttf-dejavu \
+  && pacman -Scc --noconfirm

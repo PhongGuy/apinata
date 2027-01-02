@@ -1,8 +1,10 @@
 # Third-party code
 
 Code and data vendored into `apinata-core`: JavaScript evaluated in the script sandbox, and the
-public suffix list the cookie jar consults. The regular expression engine core links is vendored
-as a crate of its own, `vendor/regress`. Each SHA-256 is of the committed file, header included.
+public suffix list the cookie jar consults. Two crates are vendored whole, each with changes of
+ours: the regular expression engine core links, `vendor/regress`, and the part of the window
+toolkit the app runs on under Linux, `vendor/gpui_platform_linux`. Each SHA-256 is of the
+committed file, header included.
 
 The Rust crates linked into the binaries are listed with their licence texts in `THIRD-PARTY-CRATES.md`, generated at release time by `make licenses` and shipped in every archive and package.
 
@@ -25,6 +27,7 @@ The Rust crates linked into the binaries are listed with their licence texts in 
 | `crates/apinata-core/src/script/vendor/xml2js-0.6.2.min.js` | xml2js 0.6.2, sax 1.4.1, xmlbuilder 11.0.1, events 3.3.0 | MIT, `licenses/xml2js-MIT.txt`, `licenses/xmlbuilder-MIT.txt`, `licenses/events-MIT.txt`; ISC and MIT (its `String.fromCodePoint` polyfill), `licenses/sax-ISC.txt` (sax is held at 1.4.1 by an `overrides` entry, since later releases are BlueOak-1.0.0) | esbuild 0.28.2 bundle of `tools/script-bundles/src/xml2js.js` built by `tools/script-bundles/build.sh`, with `timers` mapped onto the engine's `setTimeout`, with a header comment prepended (esbuild output SHA-256 `5a8600957b0dca7e72bed5b20a29017d754c8d0b761c485355d084ca7acade09`) | `71fba526d50650169c423acbbfe1992c2276850b27afc42e30581dbe78b58cf9` |
 | `crates/apinata-core/vendor/public_suffix_list.dat` | Public Suffix List, VERSION `2026-12-23_14-22-00_UTC`, COMMIT `fb7b2f6c14cfb03225337305b59adbc9a0fadc1e` | MPL-2.0, `licenses/publicsuffix-list-MPL-2.0.txt` | https://publicsuffix.org/list/public_suffix_list.dat (355,944 bytes), unmodified; `scripts/update-public-suffix-list.sh` fetches a newer one | `1e517643606d13f3eff2f0b10e76e2617a257784f0737cd1e75e11134b6b52c7` |
 | `vendor/regress/` | regress 0.12.0 | MIT OR Apache-2.0, `vendor/regress/LICENSE-MIT`, `vendor/regress/LICENSE-APACHE`; the Apache-2.0 text ships in `THIRD-PARTY-CRATES.md` | https://static.crates.io/crates/regress/regress-0.12.0.crate (SHA-256 `32eef8b209c3c1c15dbad02c1f30f9539f00dc7253e0cbcdaae442a50a09d7c1`), with the changes `UPSTREAM.toml` declares | per file in `vendor/regress/UPSTREAM.toml` |
+| `vendor/gpui_platform_linux/` | gpui_platform_linux 0.3.0 | Apache-2.0, `vendor/gpui_platform_linux/LICENSE-APACHE`; the text ships in `THIRD-PARTY-CRATES.md` | https://static.crates.io/crates/gpui_platform_linux/gpui_platform_linux-0.3.0.crate (SHA-256 `661f1ddbc3dd778f083f4bdffc931dfc13ad02c6d4c1b6b434c4b85dbcf12f51`), with the changes `UPSTREAM.toml` declares | per file in `vendor/gpui_platform_linux/UPSTREAM.toml` |
 | `crates/apinata-core/src/dynamic_data.rs` | n/a | Original work, CC0 | Word lists for the generated-data `{{$name}}` variables, written for Apinata from common names, Latin words from the public-domain Cicero passage, basic colour names and geographic facts; no faker or other licensed list is copied | n/a (maintained here) |
 
 The four esbuild bundles are generated, never edited: `tools/script-bundles/build.sh` regenerates them from the versions pinned in its `package-lock.json`.
