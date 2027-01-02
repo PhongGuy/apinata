@@ -2169,8 +2169,9 @@ impl ApinataServer {
                        out and named in `left_out`; its exact path adds it. A submodule at \
                        another commit than the branch has is left out the same way unless you \
                        moved it there. `note` names submodules committed at a version that \
-                       may not include your team's last update. The repository's git hooks run, and a hook failure is \
-                       returned as the error. Returns the new commit's `short_id` and `subject`.",
+                       may not include your team's last update. The repository's git hooks \
+                       run, and a hook failure is returned as the error. Returns the new \
+                       commit's `short_id` and `subject`.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn git_commit(
