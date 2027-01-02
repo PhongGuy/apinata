@@ -1250,6 +1250,7 @@ fn advisories_run_on_dependency_changes_daily_and_on_demand() {
         "**/Cargo.lock",
         "deny.toml",
         "vendor/regress/UPSTREAM.toml",
+        "vendor/gpui_platform_linux/UPSTREAM.toml",
         ".github/workflows/advisories.yml",
     ];
     assert_eq!(strs(&on["push"]["paths"]), paths);
@@ -1269,24 +1270,39 @@ fn advisories_run_on_dependency_changes_daily_and_on_demand() {
     assert_eq!(str_of(&osv["if"]), "always()");
 }
 
+/// The crates the step asks OSV about.
+#[cfg(unix)]
+const VENDORED: [&str; 2] = ["regress", "gpui_platform_linux"];
+
 /// Runs the step that asks OSV as a runner does, with a stand-in `curl` that prints `reply` and
-/// exits with `code`. Returns whether it passed, what it printed and what it asked.
+/// exits with `code`. Returns whether it passed, what it printed and all it asked.
 #[cfg(unix)]
 fn ask_osv(reply: &str, code: i32) -> (bool, String, String) {
-    let (passed, printed, sent) = ask_osv_from(&xtask::workspace_root(), reply, code);
+    let (passed, printed, sent) = ask_osv_from(&xtask::workspace_root(), "", reply, code);
     (passed, printed, sent.expect("the step never ran curl"))
 }
 
-/// `ask_osv` with `root` as the checkout. What it asked is `None` when it never ran `curl`.
+/// `ask_osv` with `root` as the checkout, where a question without `about` gets "no advisories".
+/// What it asked is `None` when it never ran `curl`.
 #[cfg(unix)]
-fn ask_osv_from(root: &std::path::Path, reply: &str, code: i32) -> (bool, String, Option<String>) {
+fn ask_osv_from(
+    root: &std::path::Path,
+    about: &str,
+    reply: &str,
+    code: i32,
+) -> (bool, String, Option<String>) {
     use std::os::unix::fs::PermissionsExt;
     let all = steps(&load("advisories.yml"), "advisories");
     let step = &all[step_running(&all, "api.osv.dev")];
     let dir = tempfile::tempdir().unwrap();
     let (curl, script) = (dir.path().join("curl"), dir.path().join("step.sh"));
-    let stand_in =
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$SENT\"\nprintf '%s' \"$REPLY\"\nexit \"$CODE\"\n";
+    let stand_in = r#"#!/bin/sh
+printf '%s\n' "$@" >> "$SENT"
+case "$*" in
+  *"$ABOUT"*) printf '%s' "$REPLY"; exit "$CODE" ;;
+esac
+printf '{}'
+"#;
     std::fs::write(&curl, stand_in).unwrap();
     std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(&script, str_of(&step["run"])).unwrap();
@@ -1296,6 +1312,7 @@ fn ask_osv_from(root: &std::path::Path, reply: &str, code: i32) -> (bool, String
         .arg(&script)
         .env("PATH", format!("{}:{path}", dir.path().display()))
         .env("SENT", dir.path().join("sent"))
+        .env("ABOUT", about)
         .env("REPLY", reply)
         .env("CODE", code.to_string())
         .current_dir(root)
@@ -1306,20 +1323,36 @@ fn ask_osv_from(root: &std::path::Path, reply: &str, code: i32) -> (bool, String
     (out.status.success(), printed, sent)
 }
 
+/// A checkout that holds only records, each of `names` with its text.
+#[cfg(unix)]
+fn records(names: &[(&str, &str)]) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    for (name, text) in names {
+        let dir = root.path().join("vendor").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("UPSTREAM.toml"), text).unwrap();
+    }
+    root
+}
+
 #[cfg(unix)]
 #[test]
-fn the_vendored_regress_passes_only_when_osv_knows_no_advisory() {
-    let record = xtask::workspace_root().join("vendor/regress/UPSTREAM.toml");
-    let record: toml::Value = toml::from_str(&std::fs::read_to_string(record).unwrap()).unwrap();
-    let version = record["version"].as_str().unwrap();
-
+fn the_vendored_crates_pass_only_when_osv_knows_no_advisory() {
     let (passed, printed, sent) = ask_osv("{}", 0);
     assert!(passed, "{printed}");
-    let query = format!(
-        r#"{{"version":"{version}","package":{{"name":"regress","ecosystem":"crates.io"}}}}"#
-    );
-    assert!(sent.lines().any(|arg| arg == query), "{sent}");
-    assert!(sent.lines().any(|arg| arg == "--fail"), "{sent}");
+    assert_eq!(sent.lines().filter(|arg| *arg == "--fail").count(), 2);
+    let versions = VENDORED.map(|name| {
+        let record = xtask::workspace_root().join(format!("vendor/{name}/UPSTREAM.toml"));
+        let text = std::fs::read_to_string(record).unwrap();
+        let record: toml::Value = toml::from_str(&text).unwrap();
+        record["version"].as_str().unwrap().to_owned()
+    });
+    for (name, version) in VENDORED.iter().zip(&versions) {
+        let query = format!(
+            r#"{{"version":"{version}","package":{{"name":"{name}","ecosystem":"crates.io"}}}}"#
+        );
+        assert!(sent.lines().any(|arg| arg == query), "{query}: {sent}");
+    }
 
     let listed = r#"{"vulns":[{"id":"RUSTSEC-2099-0001"}]}"#;
     let more = r#"{"next_page_token":"x"}"#;
@@ -1334,15 +1367,31 @@ fn the_vendored_regress_passes_only_when_osv_knows_no_advisory() {
     ] {
         let (passed, printed, _) = ask_osv(reply, code);
         assert!(!passed, "passed on {reply:?} with exit code {code}");
-        for part in [
-            "::error::",
-            &format!("regress {version}"),
-            "https://osv.dev/",
-        ] {
-            assert!(printed.contains(part), "{reply:?}: {printed}");
+        // One crate's trouble never hides the other's.
+        for (name, version) in VENDORED.iter().zip(&versions) {
+            let line = printed
+                .lines()
+                .find(|l| l.contains(&format!("{name} {version}")))
+                .unwrap_or_else(|| panic!("{reply:?}, {name}: {printed}"));
+            for part in ["::error::", "https://osv.dev/"] {
+                assert!(line.contains(part), "{reply:?}: {line}");
+            }
         }
     }
     assert!(ask_osv(listed, 0).1.contains("RUSTSEC-2099-0001"));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_advisory_for_one_vendored_crate_fails_the_step() {
+    let listed = r#"{"vulns":[{"id":"RUSTSEC-2099-0001"}]}"#;
+    for name in VENDORED {
+        let root = xtask::workspace_root();
+        let (passed, printed, _) = ask_osv_from(&root, name, listed, 0);
+        assert!(!passed, "{name}: {printed}");
+        assert_eq!(printed.lines().count(), 1, "{name}: {printed}");
+        assert!(printed.contains(&format!("crates.io {name} ")), "{printed}");
+    }
 }
 
 #[cfg(unix)]
@@ -1355,17 +1404,18 @@ fn a_record_without_a_version_fails_before_osv_is_asked() {
         Some("version = \"\"\n"),
         Some("crate = \"regress\"\n"),
     ] {
-        let root = tempfile::tempdir().unwrap();
-        if let Some(text) = record {
-            let dir = root.path().join("vendor/regress");
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("UPSTREAM.toml"), text).unwrap();
-        }
-        let (passed, printed, sent) = ask_osv_from(root.path(), "{}", 0);
-        assert!(!passed, "passed on the record {record:?}");
-        assert_eq!(sent, None, "asked OSV on the record {record:?}");
-        for part in ["::error::No version", "regress", "https://osv.dev/"] {
-            assert!(printed.contains(part), "{record:?}: {printed}");
+        for missing in VENDORED {
+            let others = VENDORED.iter().filter(|n| **n != missing);
+            let mut names: Vec<_> = others.map(|n| (*n, "version = \"1\"\n")).collect();
+            names.extend(record.map(|text| (missing, text)));
+            let root = records(&names);
+            let (passed, printed, sent) = ask_osv_from(root.path(), "", "{}", 0);
+            assert!(!passed, "passed on the record {record:?} of {missing}");
+            let asked = sent.unwrap_or_default();
+            assert!(!asked.contains(missing), "asked OSV: {asked}");
+            for part in ["::error::No version", missing, "https://osv.dev/"] {
+                assert!(printed.contains(part), "{record:?}: {printed}");
+            }
         }
     }
 }

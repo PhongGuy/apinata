@@ -59,3 +59,8 @@ fn public_suffix_list_script() {
 fn container_script() {
     run_suite("container-test.sh");
 }
+
+#[test]
+fn gpui_linux_vendoring_script() {
+    run_suite("vendor-gpui-linux-test.sh");
+}

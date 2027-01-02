@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/apinata-core", "crates/apinata-format", "crates/apinata-jsheap", "crates/apinata-cli", "crates/apinata-app", "crates/apinata-mcp", "crates/xtask", "crates/apinata-rules"]
-exclude = ["tools/apinata-pilot", "vendor/regress"]
+exclude = ["tools/apinata-pilot", "vendor/regress", "vendor/gpui_platform_linux"]
 resolver = "3"
 
 [workspace.lints.clippy]
@@ -162,9 +162,11 @@ aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "a
 minisign = "=0.11.0"
 self-replace = "=1.5.1"
 
-# Our copy bounds the work one search may do; vendor/regress/UPSTREAM.toml lists what differs.
+# Our copies: regress bounds the work one search may do, and gpui_platform_linux reads keys on X11
+# right. Each one's UPSTREAM.toml lists what differs; tools/apinata-pilot repeats both entries.
 [patch.crates-io]
 regress = { path = "vendor/regress" }
+gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
 
 # Dependencies build optimised in dev and test (the test profile inherits dev): GPUI's per-frame
 # replay is the cost of a keystroke burst.

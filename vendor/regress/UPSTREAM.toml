@@ -1,5 +1,5 @@
 # What this copy of regress holds beside the crates.io release. An xtask test
-# (crates/xtask/tests/vendored_regress.rs) fails on any difference not recorded here: the
+# (crates/xtask/tests/vendored_crates.rs) fails on any difference not recorded here: the
 # hashes under [changed] and [added] are of those files as they are now, those under [files]
 # of every file in the release.
 #
