@@ -111,7 +111,8 @@ map() {
     before=$(count answered)
     press keydown Return
     sleep 1
-    setxkbmap "$layout"
+    setxkbmap "$layout" 2>/dev/null
+    setxkbmap -query 2>/dev/null | grep -q "layout: *$layout\$" || give_up "the layout did not change"
     sleep 1
     press keyup Return
     sleep 0.15
