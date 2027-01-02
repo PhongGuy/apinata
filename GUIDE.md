@@ -219,7 +219,8 @@ the sidebar and tabs, and lists the changes with their diffs in a Changes
 dialog. Its Discard button, Delete, or Discard Changes in a file's right-click
 menu throws away that file's changes after asking: a file in the last commit
 goes back to it, a new file is removed, and your version goes to the system
-trash. Undo on the notice that follows puts your version back. When there is no
+trash. Undo on the notice that follows puts your version back. It is refused when the
+file has changed since, or when its folder has become a symbolic link. When there is no
 trash, or the file's staged version differs from the one on disk, the question
 says the discard cannot be undone and no Undo is offered. A file with unsaved
 edits or text still typed in a box of its tab, with edits held back, with a secret in
@@ -3172,8 +3173,10 @@ A row keeps the notice's buttons for as long as they work, so you can still undo
 after its notice has closed. The notice and its row share each button: once used, the
 row says "Undo used", and when it can no longer work, such as after its collection
 was closed, "Undo no longer available". Only the ten newest notices with buttons keep
-them. Undoing a discard or a conversion can be tried again if it fails. When an item
-cannot come back from the trash yet, the new notice has an Undo of its own.
+them. If undoing a discard or a conversion is refused, you can try again once the cause
+is gone. An undo of a discard that stopped midway can't go on: its notice names what is
+still in the system trash. When an item cannot come back from the trash yet, the new
+notice has an Undo of its own.
 
 Up, Down, Home and End move through the list and Page Up and Page Down scroll it.
 Enter presses the selected row's first button, Tab reaches its others, and Escape

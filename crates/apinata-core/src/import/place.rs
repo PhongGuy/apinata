@@ -46,7 +46,7 @@ pub enum PlaceError {
     /// A bundle's own folder could not be created inside `into`.
     #[error("{0}")]
     Folder(TreeError),
-    /// A bundle's items could not be written; that bundle's folder was removed.
+    /// A bundle's items could not be written; that bundle's folder was removed if still in place.
     #[error("cannot write the imported items: {0}")]
     Items(ImportError),
 }
@@ -172,7 +172,7 @@ fn make_folders(
 /// `Environment` when there is none), its value in `secrets`, or noted as not stored. A name
 /// already in the folder is refused with [`ImportError::Exists`] and nothing is written. An
 /// OpenAPI bundle also records the folder's baseline, which lets a later update find its
-/// requests. A failure removes what this call wrote and nothing else.
+/// requests. A failure removes what this call wrote, as far as it is still in place.
 pub fn place_items(
     collection: &mut Collection,
     folder: &ItemPath,
