@@ -1067,3 +1067,25 @@ fn commit_all_says_when_a_submodule_may_lack_the_teams_update() {
         assert_eq!(sb.git(&col, &["rev-parse", "HEAD:col/sub"]).trim(), ids[to]);
     }
 }
+
+#[test]
+fn a_refused_commit_says_which_submodule_it_staged_behind_the_team() {
+    let sb = Sandbox::new();
+    let (col, ids) = passed_submodule(&sb);
+    sb.git_ago(5000, &col.join("sub"), &["checkout", "-q", &ids[2]]);
+    sb.git_ago(4000, &col.join("sub"), &["checkout", "-q", &ids[0]]);
+    sb.fake_tool(
+        "r/.git/hooks",
+        "pre-commit",
+        "#!/bin/sh\necho nope >&2\nexit 1\n",
+    );
+    let args = ["git", "commit", "-m", "m", "--all"];
+    let said = stderr(&cli(&sb, &col).args(args).assert().code(3));
+    assert!(
+        said.starts_with("error: ") && said.contains("nope"),
+        "{said}"
+    );
+    let note = "\nnote: Staged col/sub at your version, which may not include your team's last \
+                update of it.\n";
+    assert!(said.ends_with(note), "{said}");
+}

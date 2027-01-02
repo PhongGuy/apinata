@@ -56,15 +56,25 @@ impl SubmoduleNotes {
         ))
     }
 
-    /// Says which ones may lack the team's last update. `None` without any.
+    /// Says which ones were committed and may lack the team's last update. `None` without any.
     pub fn behind_text(&self) -> Option<String> {
+        self.behind_as("Committed")
+    }
+
+    /// [`behind_text`](Self::behind_text) for when the commit failed: they are still staged, so the
+    /// next commit takes them.
+    pub fn staged_behind_text(&self) -> Option<String> {
+        self.behind_as("Staged")
+    }
+
+    fn behind_as(&self, done: &str) -> Option<String> {
         let (version, update) = match self.behind.len() {
             0 => return None,
             1 => ("version", "update of it"),
             _ => ("versions", "updates of them"),
         };
         Some(format!(
-            "Committed {} at your {version}, which may not include your team's last {update}.",
+            "{done} {} at your {version}, which may not include your team's last {update}.",
             path_list(&self.behind)
         ))
     }
@@ -81,6 +91,7 @@ struct Entry {
 }
 
 /// A submodule whose folder is at another commit than the index has.
+#[derive(Clone)]
 struct Moved {
     /// Git's own bytes, from the repository's top folder.
     path: Vec<u8>,
@@ -90,6 +101,40 @@ struct Moved {
     here: String,
     /// The branch never had it, so there is no update of the team's to lack.
     new: bool,
+}
+
+/// The submodules that commits staged and then failed to take. To the next look they are no moves of
+/// the person's anymore.
+#[derive(Default)]
+pub(crate) struct Untold(Vec<Moved>);
+
+impl Untold {
+    /// Keeps what `look` found, which is about to be staged.
+    pub(super) fn keep(&mut self, look: &Look) {
+        for one in look.moved.iter().filter(|one| !one.new) {
+            self.0.retain(|had| had.path != one.path);
+            self.0.push(one.clone());
+        }
+    }
+
+    /// Names those that HEAD has now as they were staged, without the ones in `look`, and whose
+    /// commit may lack the one that the branch had. Forgets all of them.
+    pub(super) fn tell(&mut self, top: &Path, look: &Look, options: &GitOptions) -> Vec<String> {
+        let mut behind = Vec::new();
+        for one in std::mem::take(&mut self.0) {
+            if look.moved.iter().any(|new| new.path == one.path) {
+                continue;
+            }
+            let name = String::from_utf8_lossy(&one.path).into_owned();
+            let now = full_id(top, &format!("HEAD:{name}"), options);
+            if matches!(now, Ok(Some(id)) if id == one.here)
+                && !contains(top, &one.path, &one.here, &one.index, options)
+            {
+                behind.push(name);
+            }
+        }
+        behind
+    }
 }
 
 /// The submodules whose folder isn't what the index has.
@@ -344,12 +389,19 @@ fn real_folder(path: &Path) -> bool {
 }
 
 /// What to tell about the submodules that a commit or stage looked at; `taken` says that the moved
-/// ones are now committed or staged.
-pub(super) fn notes(top: &Path, look: &Look, taken: bool, options: &GitOptions) -> SubmoduleNotes {
-    let behind = match taken {
+/// ones are now committed or staged. `earlier` are more names for `behind`.
+pub(super) fn notes(
+    top: &Path,
+    look: &Look,
+    taken: bool,
+    earlier: Vec<String>,
+    options: &GitOptions,
+) -> SubmoduleNotes {
+    let mut behind = match taken {
         true => behind(top, &look.moved, options),
         false => Vec::new(),
     };
+    behind.extend(earlier);
     let left_out: Vec<String> = look.left.iter().map(|path| nested::plain(path)).collect();
     let top = match left_out.is_empty() && behind.is_empty() {
         true => PathBuf::new(),

@@ -648,3 +648,21 @@ async fn git_commit_says_when_a_submodule_may_lack_the_teams_update() {
     assert_eq!(got.get("left_out"), None);
     assert_eq!(sb.git(root, &["rev-parse", "HEAD:sub"]).trim(), ids[0]);
 }
+
+#[tokio::test]
+async fn a_refused_git_commit_says_which_submodule_it_staged_behind_the_team() {
+    let sb = Sandbox::new();
+    let server = edited(&sb).await;
+    let root = server.root();
+    let ids = sb.left_behind_submodule(root, "sub");
+    sb.git_ago(5000, &root.join("sub"), &["checkout", "-q", &ids[2]]);
+    sb.git_ago(4000, &root.join("sub"), &["checkout", "-q", &ids[0]]);
+    let hooks = root.join(".git/hooks");
+    let refuses = "#!/bin/sh\necho nope >&2\nexit 1\n";
+    sb.fake_tool(hooks.to_str().unwrap(), "pre-commit", refuses);
+    let args = json!({"message": "all", "paths": ["."]});
+    let err = server.err("git_commit", args).await;
+    assert!(err.contains("nope"), "{err}");
+    let said = "\nStaged sub at your version, which may not include your team's last update of it.";
+    assert!(err.ends_with(said), "{err}");
+}

@@ -149,6 +149,7 @@ pub(crate) fn commit_paths(
     };
     let mut left_out = None;
     let mut note = None;
+    let mut staged_behind = None;
     if let Some(paths) = &args.paths {
         if paths.is_empty() {
             return Err("paths must not be empty; omit it to commit what is staged".to_owned());
@@ -206,13 +207,16 @@ pub(crate) fn commit_paths(
         let texts: Vec<String> = texts.into_iter().flatten().collect();
         left_out = (!texts.is_empty()).then(|| texts.join("\n"));
         note = staged.submodules.behind_text();
+        staged_behind = staged.submodules.staged_behind_text();
     }
     // A file staged between the status read and the commit would still be committed; the window
     // is narrow and the commit only ever holds collection files.
-    // What was left out can be why there is nothing to commit, so a failure names it too.
-    let done = commit(root, &args.message, options).map_err(|e| match &left_out {
-        Some(text) => format!("{e}\n{text}"),
-        None => e.to_string(),
+    // What was left out can be why there is nothing to commit, so a failure names it too. What is
+    // staged stays so, and the next commit would take it without a word.
+    let done = commit(root, &args.message, options).map_err(|e| {
+        let texts = [Some(e.to_string()), left_out.clone(), staged_behind];
+        let texts: Vec<String> = texts.into_iter().flatten().collect();
+        texts.join("\n")
     })?;
     Ok(CommitDoc {
         short_id: done.short_id,

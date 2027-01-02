@@ -52,6 +52,7 @@ pub use clone::{CloneError, CloneProgress, CloneRequest, clone_repo};
 pub use stream::CancelFlag;
 mod submodules;
 pub use submodules::SubmoduleNotes;
+pub(crate) use submodules::Untold;
 mod sync;
 mod team_tips;
 pub use team_tips::WayOut;

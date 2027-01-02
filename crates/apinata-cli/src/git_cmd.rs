@@ -753,7 +753,8 @@ fn commit(
     if let (Ok(_), Some(behind)) = (&done, staged.submodules.behind_text()) {
         eprintln!("note: {behind}");
     }
-    match done {
+    let failed = done.is_err();
+    let code = match done {
         Ok(done) if json => print_json(&done),
         Ok(done) => {
             outln!("{} {}", done.short_id, done.subject);
@@ -775,7 +776,12 @@ fn commit(
             eprintln!("error: {e}");
             ExitCode::from(EXIT_USAGE)
         }
+    };
+    // They stay staged, and the next commit would take them without a word.
+    if let (true, Some(behind)) = (failed, staged.submodules.staged_behind_text()) {
+        eprintln!("note: {behind}");
     }
+    code
 }
 
 /// `path` relative to `root` when what remains is only plain names, rebuilt from its components

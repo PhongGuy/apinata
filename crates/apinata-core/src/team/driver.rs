@@ -1,6 +1,7 @@
 //! The team sync loop's driver: one thread owns the machine, reads inputs in order and runs each
 //! action's git calls to completion before reading the next, so git never runs twice at once.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::Write;
@@ -10,8 +11,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::git::{
-    LeftOut, PullStop, commit_all_naming, is_locked_out, keep_unsent, left_text, not_removed_text,
-    pre_sync_tip, pull_or_stop, switch_waits,
+    LeftOut, PullStop, Untold, commit_all_naming, is_locked_out, keep_unsent, left_text,
+    not_removed_text, pre_sync_tip, pull_or_stop, switch_waits,
 };
 use crate::{
     CancelFlag, CommitError, ConflictPath, GitError, GitOptions, PullRange, RebasePulled,
@@ -390,6 +391,7 @@ impl TeamSync {
             tried: HashMap::new(),
             locked_since: None,
             again: None,
+            untold: RefCell::default(),
         };
         std::thread::spawn(move || driver.run(rx));
         sync
@@ -541,6 +543,8 @@ struct Driver {
     locked_since: Option<Instant>,
     /// What to run again after the debounce, and the state of the machine that waits for it.
     again: Option<(TeamAction, TeamState)>,
+    /// What failed commits staged, for the one that works to tell about.
+    untold: RefCell<Untold>,
 }
 
 /// What a commit or a pull came to.
@@ -821,7 +825,9 @@ impl Driver {
     /// `NotWritten` while a branch switch waits for files, or `CommitHeld` while git waits for the
     /// person.
     fn commit(&self) -> Result<bool, Outcome> {
-        let event = match commit_all_naming(&self.config.root, COMMIT_MESSAGE, &self.opts) {
+        let untold = &mut self.untold.borrow_mut();
+        let done = commit_all_naming(&self.config.root, COMMIT_MESSAGE, untold, &self.opts);
+        let event = match done {
             Ok((made, left_out)) => {
                 lock(&self.shared).leave_out(left_out);
                 // The named command would take this commit out with nothing pointing at it.

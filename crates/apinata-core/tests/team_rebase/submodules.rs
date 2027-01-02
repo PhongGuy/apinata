@@ -1621,6 +1621,7 @@ fn the_texts_say_what_happened_and_what_to_do() {
     let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
     let mut notes = SubmoduleNotes::default();
     assert_eq!((notes.left_out_text(), notes.behind_text()), (None, None));
+    assert_eq!(notes.staged_behind_text(), None);
     notes.top = PathBuf::from("/repo");
     notes.left_out = names(&["sub"]);
     notes.behind = names(&["lib"]);
@@ -1635,6 +1636,10 @@ fn the_texts_say_what_happened_and_what_to_do() {
         notes.behind_text().unwrap(),
         "Committed lib at your version, which may not include your team's last update of it."
     );
+    assert_eq!(
+        notes.staged_behind_text().unwrap(),
+        "Staged lib at your version, which may not include your team's last update of it."
+    );
     notes.left_out = names(&["a", "b"]);
     notes.behind = names(&["c", "d"]);
     assert_eq!(
@@ -1647,5 +1652,9 @@ fn the_texts_say_what_happened_and_what_to_do() {
     assert_eq!(
         notes.behind_text().unwrap(),
         "Committed c, d at your versions, which may not include your team's last updates of them."
+    );
+    assert_eq!(
+        notes.staged_behind_text().unwrap(),
+        "Staged c, d at your versions, which may not include your team's last updates of them."
     );
 }

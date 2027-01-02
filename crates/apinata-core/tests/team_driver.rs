@@ -1028,6 +1028,60 @@ fn a_submodule_set_back_is_told_even_if_a_save_races_the_pull() {
     }
 }
 
+/// The refused commit has staged the submodule, so the next look sees no move of mine anymore.
+#[cfg(unix)]
+#[test]
+fn a_submodule_set_back_is_told_once_a_refused_commit_works() {
+    for then in ["nothing", "undone", "moved on"] {
+        let sb = Sandbox::new();
+        let (col, ids) = shared_submodule(&sb, "sub");
+        let sub = col.join("sub");
+        sb.git_ago(5000, &sub, &["checkout", "-q", &ids[0]]);
+        let rel = col.strip_prefix(sb.path()).unwrap().join(".git/hooks");
+        let refuses = "#!/bin/sh\necho nope >&2\nexit 1\n";
+        let hooks = sb.fake_tool(rel.to_str().unwrap(), "pre-commit", refuses);
+        let config = config(&sb, &col, Role::Write).base_options(sb.options_ago(50));
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&told);
+        let sync = TeamSync::start(
+            config,
+            Box::new(move |status| {
+                seen.lock()
+                    .unwrap()
+                    .extend(status.submodules.behind.clone());
+            }),
+        );
+        wait("the hook block", || {
+            matches!(sync.status().state, TeamState::Blocked(Block::Hook { .. }))
+        });
+        assert_eq!(rev(&sb, &col, ":sub"), ids[0], "{then}: staged");
+        assert!(told.lock().unwrap().is_empty(), "{then}: not committed yet");
+        let (at, named) = match then {
+            "nothing" => (&ids[0], true),
+            "undone" => {
+                sb.git(&col, &["reset", "-q", "--", "sub"]);
+                sb.git_ago(4000, &sub, &["checkout", "-q", &ids[1]]);
+                (&ids[1], false)
+            }
+            _ => {
+                sb.git_ago(4000, &sub, &["checkout", "-q", &ids[2]]);
+                sb.git(&col, &["add", "sub"]);
+                (&ids[2], false)
+            }
+        };
+        write(&col, "mine.txt", "mine\n");
+        std::fs::remove_file(hooks.join("pre-commit")).unwrap();
+        sync.changed();
+        wait("the push", || {
+            origin_has(&sb, "mine.txt", "mine") && settled(&sync)
+        });
+        assert_eq!(rev(&sb, &col, "HEAD:sub"), *at, "{then}");
+        // The pull after the commit may already have taken the line away again.
+        let told = told.lock().unwrap();
+        assert_eq!(told.contains(&"sub".to_owned()), named, "{then}: {told:?}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_folder_left_out_is_told_while_a_lock_holds_the_pull_up() {

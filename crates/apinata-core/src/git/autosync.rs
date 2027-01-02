@@ -16,7 +16,7 @@ use super::rebase::{
 };
 use super::settle::{full_id, shown, top_folder};
 use super::stream::CancelFlag;
-use super::submodules::{self, Index, Look, SubmoduleNotes};
+use super::submodules::{self, Index, Look, SubmoduleNotes, Untold};
 use super::sync::{
     UpstreamRef, counts, current_branch, failed, from_fetch, from_git, from_switch, upstream_of,
     verify,
@@ -44,7 +44,7 @@ pub fn commit_all(
     message: &str,
     opts: &GitOptions,
 ) -> Result<Option<CommitOutcome>, CommitError> {
-    commit_all_naming(root, message, opts).map(|(made, _)| made)
+    commit_all_naming(root, message, &mut Untold::default(), opts).map(|(made, _)| made)
 }
 
 /// What [`commit_all_naming`] left out.
@@ -56,10 +56,12 @@ pub(crate) struct LeftOut {
     pub(crate) submodules: SubmoduleNotes,
 }
 
-/// [`commit_all`], which also names what it left out, when nothing was left to commit, too.
+/// [`commit_all`], which also names what it left out, when nothing was left to commit, too. When it
+/// fails, `untold` keeps the submodules it may have staged, for the call that follows.
 pub(crate) fn commit_all_naming(
     root: &Path,
     message: &str,
+    untold: &mut Untold,
     opts: &GitOptions,
 ) -> Result<(Option<CommitOutcome>, LeftOut), CommitError> {
     check_root(root)?;
@@ -81,6 +83,7 @@ pub(crate) fn commit_all_naming(
         true => Look::default(),
         false => submodules::look(top, &submodules, opts)?,
     };
+    untold.keep(&look);
     let mut excluded = look.left_out_of(submodules);
     excluded.extend_from_slice(&repositories);
     // All three run before an error counts, since an `add` that fails may have written the index: a
@@ -102,12 +105,13 @@ pub(crate) fn commit_all_naming(
         Some(1) => Some(commit(root, message, opts)?),
         _ => return Err(out.failed(&args).into()),
     };
+    let earlier = untold.tell(top, &look, opts);
     let left_out = LeftOut {
         folders: repositories
             .iter()
             .map(|name| nested::plain(name))
             .collect(),
-        submodules: submodules::notes(top, &look, made.is_some(), opts),
+        submodules: submodules::notes(top, &look, made.is_some(), earlier, opts),
     };
     Ok((made, left_out))
 }

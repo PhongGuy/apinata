@@ -584,7 +584,7 @@ pub fn stage(
             linked.extend(stage_beside(root, specs, &left, options)?);
         }
         if let Some(found) = found {
-            done.submodules = submodules::notes(&found.top, &found.look, true, options);
+            done.submodules = submodules::notes(&found.top, &found.look, true, Vec::new(), options);
         }
     }
     if !linked.is_empty() {
