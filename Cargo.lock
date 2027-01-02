@@ -587,7 +587,7 @@ dependencies = [
  "url",
  "uuid",
  "windows-native-keyring-store",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "wiremock",
  "x509-cert",
  "x509-parser",
