@@ -31,13 +31,14 @@ fn code(text: &str) -> String {
     kept.collect::<Vec<_>>().join("\n")
 }
 
-/// How often `code` calls one of the four functions of `std::fs`, by its path.
+/// How often `code` calls or names one of the four functions of `std::fs`, by its path.
 fn raw_calls(code: &str) -> usize {
-    let called = |rest: &str| CALLS.iter().any(|c| rest.starts_with(&format!("{c}(")));
-    let paths = code.match_indices("fs::");
-    paths
-        .filter(|(at, m)| called(&code[at + m.len()..]))
-        .count()
+    let other = |c: char| !c.is_alphanumeric() && c != '_';
+    let names = code
+        .split("fs::")
+        .skip(1)
+        .filter_map(|r| r.split(other).next());
+    names.filter(|name| CALLS.contains(name)).count()
 }
 
 /// Whether an import brings in one of the functions, or all of them, or `fs` by another name.
@@ -70,13 +71,13 @@ fn only_these_files_remove_or_rename_by_themselves() {
     found.sort();
     let core = |file: &str| format!("{CORE}{file}");
     let expected = [
-        // Takes back the one file or folder it made in the call before.
+        // Takes back the empty folders the import made.
         (CLI_IMPORT.to_owned(), 1),
         // Checks every entry against the copy itself, and handles read-only ones.
         (core("collection/copied.rs"), 5),
         // A whole new collection, which nothing else knows of yet.
         (core("collection/create.rs"), 3),
-        // Takes `.env` away again where there was none before.
+        // Takes `.env` or `.gitignore` away again where there was none before.
         (core("collection/dotenv_write.rs"), 1),
         // Takes back the empty folder it made in the call before.
         (core("env_ops.rs"), 1),
@@ -89,6 +90,10 @@ fn the_search_finds_calls_and_imports() {
     let text = "// fs::rename(a, b)\nstd::fs::rename(a, b);\nfs::remove_dir_all(x);\n\
                 fs::remove_dir(x);\nspot.rename(&to);\n#[cfg(test)]\nmod tests {\nfs::rename(a, b);";
     assert_eq!(raw_calls(&code(text)), 3);
+    let named = "dirs.iter().map(fs::remove_dir);\nretry(fs::remove_file, path);";
+    assert_eq!(raw_calls(named), 2);
+    let longer = "fs::rename_all(a);\nfs::remove_dir_entry(b);\nmap(fs::remove_files);";
+    assert_eq!(raw_calls(longer), 0);
     for import in [
         "use std::fs::rename;",
         "use std::fs::{self, remove_file as rm};",
