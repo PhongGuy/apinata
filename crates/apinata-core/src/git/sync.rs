@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::branch::{self, SwitchError, Untracked, lines};
+use super::nested::IGNORED_FILES;
 use super::own_files::path_list;
 use super::rebase::{merge_to, name_a_merge, write_step};
 use super::stream::{CancelFlag, StreamError, git_stream_capture};
@@ -274,8 +275,8 @@ fn move_first_text(paths: &[String], repositories: &[String], submodules: &[Stri
             _ => ("the submodules", "them", "their names", "their place"),
         };
         asks.push(format!(
-            "commit and push what you changed in {these} {} or in a submodule inside {them}, copy the \
-             files there that git ignores to a folder outside your collection's git repository, and \
+            "commit and push what you changed in {these} {} or in a submodule inside {them}, copy \
+             {IGNORED_FILES}, and \
              run git submodule update --init --recursive --checkout with {names} in the top folder of \
              your git repository: the command would put one or more files in {place}, and there may \
              be commits that your branch's version lacks.",

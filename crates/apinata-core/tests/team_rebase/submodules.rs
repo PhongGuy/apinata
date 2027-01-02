@@ -1664,7 +1664,9 @@ fn the_texts_say_what_happened_and_what_to_do() {
         "Left out: sub. This submodule is at another commit than your branch has, and it isn't \
          clear that you chose that. To get your branch's version, run `git submodule update --init \
          --recursive --checkout` with its name in /repo. If you made commits in it, put them on a \
-         branch first. To commit your version instead, run `git add` with its name."
+         branch first. Also copy the files there that git ignores to a folder outside your \
+         collection's git repository first, since the command may replace them. To commit \
+         your version instead, run `git add` with its name."
     );
     assert_eq!(
         notes.behind_text().unwrap(),
@@ -1681,7 +1683,9 @@ fn the_texts_say_what_happened_and_what_to_do() {
         "Left out: a, b. These submodules are at other commits than your branch has, and it isn't \
          clear that you chose that. To get your branch's versions, run `git submodule update \
          --init --recursive --checkout` with their names in /repo. If you made commits in them, put \
-         them on a branch first. To commit your version of one instead, run `git add` with its name."
+         them on a branch first. Also copy the files there that git ignores to a folder outside \
+         your collection's git repository first, since the command may replace them. To \
+         commit your version of one instead, run `git add` with its name."
     );
     assert_eq!(
         notes.behind_text().unwrap(),

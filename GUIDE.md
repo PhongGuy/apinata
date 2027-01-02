@@ -200,7 +200,9 @@ A submodule that your branch moved past, for example because a teammate updated 
 is left out by a folder or `--all` too, and a note says how to get the branch's
 version. One that you moved yourself is committed, and a note says so when your version
 may not include your team's last update of it. If it isn't clear that you moved it, it
-is left out: name it to commit it.
+is left out: name it to commit it. Before you get the branch's version, copy the files in
+the submodule that git ignores to a folder outside your collection's git repository, since
+the command may replace them.
 
 ```sh
 apinata git commit -m "Fix the users URL" users/get-user.yml
@@ -3378,7 +3380,9 @@ A submodule that your branch moved past, for example because a teammate updated 
 left out too, and the Team sync dialog says how to get the branch's version. One that
 you moved yourself is committed and sent, and the app tells you when your version may not
 include your team's last update of it. If it isn't clear that you moved it, it is left
-out, and you can commit it with `git add` and its name.
+out, and you can commit it with `git add` and its name. Before you get the branch's
+version, copy the files in the submodule that git ignores to a folder outside your
+collection's git repository, since the command may replace them.
 
 If your team puts files or a submodule in the same place, sync stops and changes
 nothing, so that the two are not mixed. The dialog says what to move. If git tracks

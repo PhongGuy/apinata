@@ -546,14 +546,18 @@ pub(super) fn in_the_way_text(whose: &str, path: &str, submodule: bool, tracked:
     )
 }
 
+/// What to copy, and to where, before `git submodule update` may replace it.
+pub(super) const IGNORED_FILES: &str =
+    "the files there that git ignores to a folder outside your collection's git repository";
+
 /// Why a move of what `whose` has stops at the submodule in the folder `path`, and what to do. Moving
 /// the folder away would break its link to its git folder, so the commits have to be pushed.
 pub(super) fn submodule_in_the_way_text(whose: &str, path: &str) -> String {
     format!(
         "Nothing was changed: {whose} has one or more files in the place of the submodule {path}, and \
          the folder {path} on this computer may have commits that your branch's version of it lacks. \
-         Commit and push what you changed in it or in a submodule inside it. Copy the files there \
-         that git ignores to a folder outside your collection's git repository, since the next step \
+         Commit and push what you changed in it or in a submodule inside it. Copy \
+         {IGNORED_FILES}, since the next step \
          may replace them. Then run git submodule update --init --recursive --checkout with its name \
          in the top folder of your git repository, and try again."
     )

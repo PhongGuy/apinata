@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::dotenv::printed;
+use super::nested::IGNORED_FILES;
 use super::own_files::path_list;
 use super::settle::{full_id, rel_path, top_folder};
 use super::{GitError, GitOptions, nested, run, team_tips};
@@ -49,7 +50,8 @@ impl SubmoduleNotes {
         Some(format!(
             "Left out: {}. {these} than your branch has, and it isn't clear that you chose that. To \
              get your branch's {versions}, run `git submodule update --init --recursive --checkout` \
-             with {names} in {}. If you made commits in {them}, put them on a branch first. To \
+             with {names} in {}. If you made commits in {them}, put them on a branch first. Also \
+             copy {IGNORED_FILES} first, since the command may replace them. To \
              commit {yours} instead, run `git add` with its name.",
             path_list(&self.left_out),
             self.top.display()
