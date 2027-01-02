@@ -95,6 +95,13 @@ fn switch_to(sb: &Sandbox, col: &Path, name: &str) -> Result<Switched, SwitchErr
     switch_branch(col, row.unwrap(), &sb.options())
 }
 
+/// [`switch_to`], `ago` seconds before the tests began.
+fn switch_ago(sb: &Sandbox, ago: u64, col: &Path, name: &str) -> Result<Switched, SwitchError> {
+    let rows = branches(col, &sb.options()).unwrap();
+    let row = rows.iter().find(|row| row.local.as_deref() == Some(name));
+    switch_branch(col, row.unwrap(), &sb.options_ago(ago))
+}
+
 #[test]
 fn a_submodule_replaced_by_a_folder_stops_the_pull_until_it_is_emptied() {
     for go in EVERY_PULL {
@@ -193,16 +200,16 @@ fn a_switch_away_from_a_submodule_and_back_works() {
     switch_to(&sb, &col, "main").unwrap();
     assert_eq!(text(&col, "sub/s.yml"), "s\n");
     assert!(clean(&sb, &col));
-    // At another commit it is no longer the branch's copy, and the next commit would say so.
-    switch_to(&sb, &col, "plain").unwrap();
+    // With a commit of mine in it, it is still this repository's submodule. The next commit leaves
+    // it out, since the branch had no submodule when I moved it.
+    switch_ago(&sb, 300, &col, "plain").unwrap();
     write(&col, "sub/s.yml", "mine\n");
-    sb.commit_all(&col.join("sub"), "mine");
-    let got = switch_to(&sb, &col, "main");
-    assert!(
-        matches!(&got, Err(SwitchError::RepositoryInTheWay { path, submodule: true, .. })
-            if path == "sub"),
-        "{got:?}"
-    );
+    sb.git_ago(200, &col.join("sub"), &["commit", "-q", "-a", "-m", "mine"]);
+    let team = rev(&sb, &col, "main:sub");
+    switch_ago(&sb, 100, &col, "main").unwrap();
+    assert_eq!(text(&col, "sub/s.yml"), "mine\n");
+    assert!(!commits(&sb, &col));
+    assert_eq!(rev(&sb, &col, "HEAD:sub"), team);
 }
 
 /// My repository is further down in a submodule that was never filled, and a teammate puts a file
@@ -539,6 +546,30 @@ fn a_pull_without_one_makes_no_list_for_it() {
 }
 
 #[test]
+fn the_text_about_a_submodule_says_to_push_first() {
+    let want = |whose| {
+        format!(
+            "Nothing was changed: {whose} has one or more files in the place of the submodule \
+             a/sub, and the folder a/sub on this computer may have commits that your branch's \
+             version of it lacks. Commit and push what you changed in it or in a submodule inside \
+             it. Copy the files there that git ignores to a folder outside your collection's git \
+             repository, since the next step may replace them. Then run git submodule update --init \
+             --recursive --checkout with its name in the top folder of your git repository, and try again."
+        )
+    };
+    let path = || "a/sub".to_owned();
+    let error = SyncError::SubmoduleInTheWay { path: path() };
+    let message = want("your team");
+    assert_eq!(error.to_string(), message);
+    assert_eq!(
+        classify(&error),
+        SyncFailure::RepositoryInTheWay { message }
+    );
+    let error = SwitchError::SubmoduleInTheWay { path: path() };
+    assert_eq!(error.to_string(), want("the branch"));
+}
+
+#[test]
 fn the_text_says_what_the_team_has_and_what_to_do() {
     let start = "but the folder a/sub on this computer is a git repository of its own. Going on \
                  could change what your team has there.";
@@ -673,7 +704,7 @@ fn a_named_command_says_to_move_my_repository_first() {
     repository(&sb, &col, "own");
     let got = crate::rewritten_history::hand(&sb, &col);
     assert!(
-        matches!(&got, Err(SyncError::Rewritten { paths, .. }) if *paths == ["own"]),
+        matches!(&got, Err(SyncError::Rewritten { paths, .. }) if **paths == ["own"]),
         "{got:?}"
     );
 }
@@ -842,7 +873,7 @@ fn a_submodule_added_on_purpose_is_committed_and_followed() {
     assert!(commits(&sb, &col));
     assert!(has(&sb, &col, "own") && !has(&sb, &col, "other"));
     write(&own, "n.yml", "2\n");
-    sb.commit_all(&own, "two");
+    sb.git_ago(100, &own, &["commit", "-q", "-a", "-m", "two"]);
     assert!(commits(&sb, &col));
     let at = sb.git(&col, &["ls-tree", "HEAD", "own"]);
     assert!(at.contains(&rev(&sb, &own, "HEAD")), "{at}");

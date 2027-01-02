@@ -352,8 +352,13 @@ pub enum Notice {
     Committed(String),
     /// Git refused or failed; its text, verbatim.
     Failed(String),
-    /// Stage all left these files out, since each still has a conflict.
-    LeftOut(Vec<PathBuf>),
+    /// Stage all left something out, or staged a submodule that may lack the team's last update.
+    LeftOut {
+        /// These files still have a conflict.
+        conflicts: Vec<PathBuf>,
+        /// Names these submodules and says what to do.
+        submodules: Option<String>,
+    },
     /// Git has no name and email; the identity form shows, with why the last Save was refused.
     NeedsIdentity {
         /// Why the name or email was not saved, in plain words.
@@ -754,7 +759,15 @@ impl ChangesView {
                 self.clear_message = true;
             }
             GitWriteDone::Failed(text) => self.notice = Some(Notice::Failed(text)),
-            GitWriteDone::LeftOut(files) => self.notice = Some(Notice::LeftOut(files)),
+            GitWriteDone::LeftOut {
+                conflicts,
+                submodules,
+            } => {
+                self.notice = Some(Notice::LeftOut {
+                    conflicts,
+                    submodules,
+                });
+            }
             GitWriteDone::NeedsIdentity => {
                 self.notice = Some(Notice::NeedsIdentity { error: None })
             }
@@ -1610,7 +1623,7 @@ impl Render for ChangesView {
         let notice_room = self.notice.as_ref().map_or(px(0.), |n| match n {
             Notice::Committed(_) => row + gap,
             Notice::Failed(_) => notice_cap + gap,
-            Notice::LeftOut(_) => left_out_cap(row) + gap,
+            Notice::LeftOut { .. } => left_out_cap(row) + gap,
             // The note, the fields and the scope row, plus the error line when there is one.
             Notice::NeedsIdentity { error } => {
                 let lines = if error.is_some() { 4. } else { 3. };
@@ -1619,7 +1632,7 @@ impl Render for ChangesView {
         });
         // The left-out notice says what to do, so in a small window the panes give a row for it.
         let min_panes = match self.notice {
-            Some(Notice::LeftOut(_)) => min_panes - row,
+            Some(Notice::LeftOut { .. }) => min_panes - row,
             _ => min_panes,
         };
         let room = base - notice_room;
@@ -1725,8 +1738,13 @@ impl ChangesView {
                     .child(text)
                     .into_any_element()
             }
-            Notice::LeftOut(files) => {
-                let text = ui::display_safe(left_out_text(files));
+            Notice::LeftOut {
+                conflicts,
+                submodules,
+            } => {
+                let files = (!conflicts.is_empty()).then(|| left_out_text(conflicts));
+                let texts: Vec<String> = files.into_iter().chain(submodules.clone()).collect();
+                let text = ui::display_safe(texts.join(" "));
                 let row = style::resolve(style::ROW_HEIGHT, window);
                 div()
                     .id("changes-notice")

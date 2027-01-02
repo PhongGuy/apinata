@@ -783,6 +783,25 @@ fn a_named_command_asks_to_empty_the_submodules_the_team_replaced_by_folders() {
     assert!(col.join("mine.txt").is_file() && sb.path().join("two/s.yml").is_file());
 }
 
+/// A pull leaves the copy alone, but a command in a terminal resets it when `submodule.recurse` is on.
+#[test]
+fn a_named_command_asks_to_empty_the_copy_of_a_submodule_that_comes_back() {
+    let sb = Sandbox::new();
+    let col = with_submodule(&sb);
+    let seed = sb.path().join("seed");
+    remove_submodule(&sb, &[]);
+    teammate(&sb, &[("drop.yml", Some("d\n"))]);
+    hand(&sb, &col).unwrap();
+    sb.git(&seed, &["reset", "-q", "--hard", "HEAD~1"]);
+    let entry = format!("160000,{},sub", rev(&sb, &col, "HEAD"));
+    sb.git(&seed, &["update-index", "--add", "--cacheinfo", &entry]);
+    sb.git(&seed, &["commit", "-q", "-m", "sub again"]);
+    sb.git(&seed, &["push", "-q", "--force", "origin", "main"]);
+    let error = hand(&sb, &col).unwrap_err();
+    assert_eq!(in_its_way(&error).1, ["sub"]);
+    assert!(col.join("sub/s.yml").is_file());
+}
+
 #[test]
 fn a_named_command_asks_to_empty_a_repository_that_a_file_would_replace() {
     let sb = Sandbox::new();
@@ -1216,5 +1235,66 @@ fn a_backup_branch_does_not_end_the_protection_of_main() {
         assert_eq!(refused(send(&sb, &col)).1, [old.as_str()], "{days}");
         let main = sb.git(&bare(&sb), &["log", "-p", "main"]);
         assert!(!main.contains(SECRET), "{days}");
+    }
+}
+
+/// The command would delete the folder or write into it, and moved elsewhere it would lose its git
+/// folder.
+#[test]
+fn a_named_command_asks_to_push_what_a_submodule_has() {
+    for (file, emptied) in [("sub", false), ("sub/new.yml", true)] {
+        let sb = Sandbox::new();
+        let col = with_submodule(&sb);
+        let seed = sb.path().join("seed");
+        edit(&sb, &seed, &[("s.yml", Some("token: sk-live-7f3a\n"))]);
+        sb.git(&seed, &["push", "-q", "origin", "main"]);
+        hand(&sb, &col).unwrap();
+        local_commit(&sb, &col, "mine.txt");
+        write(&col, "sub/s.yml", "mine\n");
+        sb.commit_all(&col.join("sub"), "mine");
+        sb.git(&seed, &["reset", "-q", "--hard", "HEAD~1"]);
+        sb.git(&seed, &["push", "-q", "--force", "origin", "main"]);
+        remove_submodule(&sb, &[(file, Some("theirs\n"))]);
+
+        let error = hand(&sb, &col).unwrap_err();
+        let in_it: &[String] = if emptied { &["sub".to_owned()] } else { &[] };
+        assert_eq!(in_its_way(&error), (in_it, in_it));
+        let text = error.to_string();
+        let push = "\nFirst commit and push what you changed in the submodule sub or in a submodule \
+                    inside it, copy the files there that git ignores to a folder outside your \
+                    collection's git repository, and run git submodule update --init --recursive \
+                    --checkout with its name in the top folder of your git repository: the command \
+                    would put one or more files in its place, and there may be commits that your \
+                    branch's version lacks.\n";
+        // By then nothing of mine is in there that is nowhere else.
+        let next = if emptied {
+            "Then move everything in sub to"
+        } else {
+            "To take over"
+        };
+        assert!(text.contains(&format!("{push}{next}")), "{text}");
+
+        let push = ["push", "-q", "origin", "HEAD:refs/heads/mine"];
+        sb.git(&col.join("sub"), &push);
+        let allow = "protocol.file.allow=always";
+        let update = [
+            "submodule",
+            "update",
+            "--init",
+            "--recursive",
+            "--checkout",
+            "sub",
+        ];
+        sb.git(&col, &[&["-c", allow], &update[..]].concat());
+        if emptied {
+            empty(&sb, &col.join("sub"));
+        }
+        let error = hand(&sb, &col).unwrap_err();
+        asks_to_move(&error.to_string(), "");
+        let (way, _) = refused::<()>(Err(error));
+        run_named(&sb, &col, &way);
+        assert_eq!(fs::read_to_string(col.join(file)).unwrap(), "theirs\n");
+        let lib = sb.path().join("lib");
+        assert_eq!(sb.git(&lib, &["show", "mine:s.yml"]), "mine\n");
     }
 }

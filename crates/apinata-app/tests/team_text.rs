@@ -674,6 +674,28 @@ fn a_hidden_character_in_a_left_out_name_is_shown() {
 }
 
 #[test]
+fn submodules_have_their_lines_between_the_folders_and_a_replaced_history() {
+    let mut status = TeamStatus::new(TeamState::Idle, 0, Vec::new());
+    status.left_out = vec!["own".into()];
+    status.submodules.top = "/repo".into();
+    status.submodules.left_out = vec!["a\u{202e}b".into()];
+    status.submodules.behind = vec!["lib".into()];
+    status.replaced = Some(Replaced::new(3, "a1".into()));
+    let lines = problem_lines(&status, 0, 0);
+    assert_eq!(lines.len(), 5, "{lines:?}");
+    assert!(lines[1].starts_with("own is a git repository"), "{lines:?}");
+    assert!(
+        lines[2].starts_with("Left out: a\\u{202E}b. This submodule"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[3].starts_with("Committed lib at your version"),
+        "{lines:?}"
+    );
+    assert_eq!(lines[4], replaced_text(3));
+}
+
+#[test]
 fn use_mine_names_the_way_out_only_for_a_file_in_the_way() {
     let (mine, delete) = (ClashAnswer::UseMine, ClashAnswer::DeleteAgain);
     let there = "something else is in the place of the file or a folder above it";

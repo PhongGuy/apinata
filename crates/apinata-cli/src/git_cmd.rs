@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, anyhow};
+use apinata_core::team::escape_hidden;
 use apinata_core::{
     CancelFlag, CloneError, CloneProgress, CloneRequest, DeleteError, FetchError, FileDiff,
     FileStatus, GitError, GitOptions, GitState, InitError, LineKind, RemoteBranch, RepoStatus,
@@ -739,13 +740,24 @@ fn commit(
             return ExitCode::from(EXIT_USAGE);
         }
     };
-    // Told before the commit, since a folder left out can be why there is nothing to commit.
+    // Told before the commit, since what was left out can be why there is nothing to commit.
     let folders = staged.repositories.iter();
     let folders: Vec<String> = folders.map(|f| f.display().to_string()).collect();
-    if let Some(left_out) = apinata_core::own_repositories_text(&folders, false) {
-        eprintln!("note: {left_out}");
+    // A name can hold characters that a terminal would act on.
+    let note = |text: Option<String>| {
+        if let Some(text) = text {
+            eprintln!("note: {}", escape_hidden(&text));
+        }
+    };
+    note(apinata_core::own_repositories_text(&folders, false));
+    note(staged.submodules.left_out_text());
+    let done = apinata_core::commit(&root, message, &options);
+    // Only a commit that worked has taken a submodule.
+    if done.is_ok() {
+        note(staged.submodules.behind_text());
     }
-    match apinata_core::commit(&root, message, &options) {
+    let failed = done.is_err();
+    let code = match done {
         Ok(done) if json => print_json(&done),
         Ok(done) => {
             outln!("{} {}", done.short_id, done.subject);
@@ -767,7 +779,12 @@ fn commit(
             eprintln!("error: {e}");
             ExitCode::from(EXIT_USAGE)
         }
+    };
+    // They stay staged, and the next commit would take them without a word.
+    if failed {
+        note(staged.submodules.staged_behind_text());
     }
+    code
 }
 
 /// `path` relative to `root` when what remains is only plain names, rebuilt from its components

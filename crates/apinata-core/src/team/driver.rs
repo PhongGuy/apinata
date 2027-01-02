@@ -1,6 +1,7 @@
 //! The team sync loop's driver: one thread owns the machine, reads inputs in order and runs each
 //! action's git calls to completion before reading the next, so git never runs twice at once.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::Write;
@@ -10,13 +11,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::git::{
-    PullStop, commit_all_naming, is_locked_out, keep_unsent, left_text, not_removed_text,
-    pre_sync_tip, pull_or_stop, switch_waits,
+    LeftOut, PullStop, Untold, commit_all_naming, is_locked_out, keep_unsent, left_text,
+    not_removed_text, pre_sync_tip, pull_or_stop, switch_waits,
 };
 use crate::{
     CancelFlag, CommitError, ConflictPath, GitError, GitOptions, PullRange, RebasePulled,
-    SyncError, discard_changes, exclude_dotenv, is_dirty, push, redact_url, remote_tip,
-    settle_move, squash_unpushed, switch_files, tracking_tip, unpushed,
+    SubmoduleNotes, SyncError, discard_changes, exclude_dotenv, is_dirty, push, redact_url,
+    remote_tip, settle_move, squash_unpushed, switch_files, tracking_tip, unpushed,
 };
 
 use super::{
@@ -143,6 +144,8 @@ pub struct TeamStatus {
     /// Folders the latest commit left out because they are repositories of their own, relative to
     /// the repository's top folder, without a `/` at the end. Empty for a reader, who sends nothing.
     pub left_out: Vec<String>,
+    /// Submodules that the latest commit left out or may have set back. Empty for a reader.
+    pub submodules: SubmoduleNotes,
 }
 
 impl TeamStatus {
@@ -154,6 +157,7 @@ impl TeamStatus {
             conflicts,
             replaced: None,
             left_out: Vec::new(),
+            submodules: SubmoduleNotes::default(),
         }
     }
 }
@@ -172,9 +176,30 @@ struct Shared {
     status: TeamStatus,
     /// What the latest commit left out, for the next `publish`. Put into `status` right away it
     /// would look published already, and nobody would be told.
-    left_out: Vec<String>,
+    left_out: LeftOut,
+    /// Whether `publish` has shown `left_out`.
+    told: bool,
     queued: usize,
     in_flight: bool,
+}
+
+impl Shared {
+    /// Takes what a commit left out. A submodule that an earlier one set back is kept until it was
+    /// shown, since a pull may commit more than once before that.
+    fn leave_out(&mut self, latest: LeftOut) {
+        let before = std::mem::replace(&mut self.left_out, latest).submodules;
+        let told = std::mem::replace(&mut self.told, false);
+        if told || before.behind.is_empty() {
+            return;
+        }
+        let now = &mut self.left_out.submodules;
+        now.top = before.top;
+        for name in before.behind {
+            if !now.behind.contains(&name) {
+                now.behind.push(name);
+            }
+        }
+    }
 }
 
 type SharedState = Arc<(Mutex<Shared>, Condvar)>;
@@ -326,11 +351,13 @@ impl TeamSync {
             conflicts: Vec::new(),
             replaced: replaced.pending(),
             left_out: Vec::new(),
+            submodules: SubmoduleNotes::default(),
         };
         let shared: SharedState = Arc::new((
             Mutex::new(Shared {
                 status,
-                left_out: Vec::new(),
+                left_out: LeftOut::default(),
+                told: true,
                 queued: 0,
                 in_flight: false,
             }),
@@ -364,6 +391,7 @@ impl TeamSync {
             tried: HashMap::new(),
             locked_since: None,
             again: None,
+            untold: RefCell::default(),
         };
         std::thread::spawn(move || driver.run(rx));
         sync
@@ -515,6 +543,8 @@ struct Driver {
     locked_since: Option<Instant>,
     /// What to run again after the debounce, and the state of the machine that waits for it.
     again: Option<(TeamAction, TeamState)>,
+    /// What failed commits staged, for the one that works to tell about.
+    untold: RefCell<Untold>,
 }
 
 /// What a commit or a pull came to.
@@ -795,9 +825,11 @@ impl Driver {
     /// `NotWritten` while a branch switch waits for files, or `CommitHeld` while git waits for the
     /// person.
     fn commit(&self) -> Result<bool, Outcome> {
-        let event = match commit_all_naming(&self.config.root, COMMIT_MESSAGE, &self.opts) {
+        let untold = &mut self.untold.borrow_mut();
+        let done = commit_all_naming(&self.config.root, COMMIT_MESSAGE, untold, &self.opts);
+        let event = match done {
             Ok((made, left_out)) => {
-                lock(&self.shared).left_out = left_out;
+                lock(&self.shared).leave_out(left_out);
                 // The named command would take this commit out with nothing pointing at it.
                 if made.is_some()
                     && !self.settled
@@ -851,7 +883,7 @@ impl Driver {
             };
             let (result, fetch) = match result {
                 Ok(done) => (Ok(done), false),
-                Err(stop) => (Err(stop.error), stop.fetch),
+                Err(stop) => (Err(*stop.error), stop.fetch),
             };
             match result {
                 Err(SyncError::Dirty) if writes && tries < DIRTY_RETRIES => tries += 1,
@@ -981,12 +1013,14 @@ impl Driver {
             let mut guard = lock(&self.shared);
             let before = guard.status.clone();
             guard.status.state = self.machine.state().clone();
-            // Nothing of a reader's is sent, and a later commit names the folders anew. The role is the
+            // Nothing of a reader's is sent, and a later commit names all of it anew. The role is the
             // machine's, since a refused push changes it too.
             if self.machine.role() == Role::Read {
-                guard.left_out.clear();
+                guard.left_out = LeftOut::default();
             }
-            guard.status.left_out = guard.left_out.clone();
+            guard.status.left_out = guard.left_out.folders.clone();
+            guard.status.submodules = guard.left_out.submodules.clone();
+            guard.told = true;
             if let Some(count) = count {
                 guard.status.unpushed = count;
             }

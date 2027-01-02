@@ -14,8 +14,9 @@ use super::dotenv::{
 use super::rebase::{
     Fold, PRE_SYNC, bases, follow, head, merge_to, refuse_pair, replay_onto, stands, write_step,
 };
-use super::settle::{full_id, shown, top_folder, unmerged};
+use super::settle::{full_id, shown, top_folder};
 use super::stream::CancelFlag;
+use super::submodules::{self, Index, Look, SubmoduleNotes, Untold};
 use super::sync::{
     UpstreamRef, counts, current_branch, failed, from_fetch, from_git, from_switch, upstream_of,
     verify,
@@ -29,7 +30,8 @@ use super::{
 
 /// Stage every change in the repository (`add -A`, so ignored files stay out) and commit it with
 /// git's own identity and hooks. `None` when nothing was left to commit. An untracked folder that
-/// is a git repository of its own is left out; a submodule that git tracks is not. A `.env` that
+/// is a git repository of its own is left out. So is a submodule whose folder is at another commit
+/// than the branch has, unless it is clear that the person moved it there. A `.env` that
 /// HEAD does not have is never committed: git is made to ignore it, and where that fails nothing
 /// is committed and the error is `Unfinished`. While a file has an unresolved conflict, or no
 /// branch is checked out, nothing is staged or written either, and the error is `Held`. So it is
@@ -42,23 +44,33 @@ pub fn commit_all(
     message: &str,
     opts: &GitOptions,
 ) -> Result<Option<CommitOutcome>, CommitError> {
-    commit_all_naming(root, message, opts).map(|(made, _)| made)
+    commit_all_naming(root, message, &mut Untold::default(), opts).map(|(made, _)| made)
 }
 
-/// [`commit_all`], which also names the folders it left out, relative to the repository's top
-/// folder and without a `/` at the end. They are named when nothing was left to commit, too.
+/// What [`commit_all_naming`] left out.
+#[derive(Default)]
+pub(crate) struct LeftOut {
+    /// Repositories of their own, relative to the repository's top folder and without a `/` at the
+    /// end.
+    pub(crate) folders: Vec<String>,
+    pub(crate) submodules: SubmoduleNotes,
+}
+
+/// [`commit_all`], which also names what it left out, when nothing was left to commit, too. When it
+/// fails, `untold` keeps the submodules it may have staged, for the call that follows.
 pub(crate) fn commit_all_naming(
     root: &Path,
     message: &str,
+    untold: &mut Untold,
     opts: &GitOptions,
-) -> Result<(Option<CommitOutcome>, Vec<String>), CommitError> {
+) -> Result<(Option<CommitOutcome>, LeftOut), CommitError> {
     check_root(root)?;
     // `add -A` would take in whatever a cut-off pull left half written.
     settle_move(root, opts)?;
     let top = &top_folder(root, opts)?;
     no_pair_in_head(top, opts)?;
     let before = no_pair_in_index(top, opts)?;
-    waits_for_the_person(top, opts)?;
+    let submodules = waits_for_the_person(top, opts)?;
     let repositories = hide_dotenv(top, opts).map_err(uncommitted)?;
     // Its new place is left out, so the commit would only delete it for the team.
     if !repositories.is_empty() {
@@ -67,11 +79,18 @@ pub(crate) fn commit_all_naming(
             return Err(CommitError::Held(moved.held_text()));
         }
     }
+    let look = match submodules.is_empty() {
+        true => Look::default(),
+        false => submodules::look(top, &submodules, opts)?,
+    };
+    untold.keep(&look);
+    let mut excluded = look.left_out_of(submodules);
+    excluded.extend_from_slice(&repositories);
     // All three run before an error counts, since an `add` that fails may have written the index: a
     // pair of ours left staged would pass for one that git staged from then on.
-    let staged = match repositories.is_empty() {
+    let staged = match excluded.is_empty() {
         true => write(&["add", "-A"], root, opts),
-        false => nested::add_all_but(&repositories, root, opts),
+        false => nested::add_all_but(&excluded, root, opts),
     };
     let secrets = unstage_dotenv(top, opts);
     let twins = twins::unstage_twins(top, before.as_ref(), opts);
@@ -86,8 +105,15 @@ pub(crate) fn commit_all_naming(
         Some(1) => Some(commit(root, message, opts)?),
         _ => return Err(out.failed(&args).into()),
     };
-    let left_out = repositories.iter().map(|name| nested::plain(name));
-    Ok((made, left_out.collect()))
+    let earlier = untold.tell(top, &look, opts);
+    let left_out = LeftOut {
+        folders: repositories
+            .iter()
+            .map(|name| nested::plain(name))
+            .collect(),
+        submodules: submodules::notes(top, &look, made.is_some(), earlier, opts),
+    };
+    Ok((made, left_out))
 }
 
 /// Answers `Twins` while HEAD holds two names that are one file on this disk: `add -A` would then
@@ -120,9 +146,14 @@ fn no_pair_in_index(top: &Path, opts: &GitOptions) -> Result<Option<HashSet<Vec<
 }
 
 /// Answers `Held` while a file has an unresolved conflict or no branch is checked out. A finished
-/// merge passes, since git lists no unmerged file once each one was added.
-fn waits_for_the_person(top: &Path, opts: &GitOptions) -> Result<(), CommitError> {
-    let text = match unmerged(top, opts)? {
+/// merge passes, since git lists no unmerged file once each one was added. Returns the submodules in
+/// the index otherwise.
+fn waits_for_the_person(top: &Path, opts: &GitOptions) -> Result<Vec<Vec<u8>>, CommitError> {
+    let Index {
+        unmerged,
+        submodules,
+    } = submodules::index(top, opts)?;
+    let text = match unmerged.split_first() {
         // Any other error is left for the push to report.
         None => match current_branch(top, opts) {
             Err(SyncError::Detached) => {
@@ -130,13 +161,15 @@ fn waits_for_the_person(top: &Path, opts: &GitOptions) -> Result<(), CommitError
                  your team. Finish the rebase or switch to a branch. Sync goes on by itself."
                     .to_owned()
             }
-            _ => return Ok(()),
+            _ => return Ok(submodules),
         },
-        Some((path, 0)) => format!(
+        Some((path, [])) => format!(
             "{path} has a conflict from git that is not resolved yet, so nothing is sent to your \
-             team. Resolve it, then stage it in Changes or run git add. Sync goes on by itself."
+             team. Resolve it, then stage it in Changes or run git add. Sync goes on by itself.",
+            path = String::from_utf8_lossy(path)
         ),
-        Some((path, more)) => {
+        Some((path, rest)) => {
+            let (path, more) = (String::from_utf8_lossy(path), rest.len());
             let files = if more == 1 { "file" } else { "files" };
             format!(
                 "{path} and {more} more {files} have conflicts from git that are not resolved \
@@ -489,8 +522,9 @@ fn new_files_left(why: &str, advice: &str) -> GitError {
     ))
 }
 
-/// Whether `status --porcelain` lists any change that [`commit_all`] would take; ignored files and
-/// untracked folders that are git repositories of their own do not count.
+/// Whether `status --porcelain` lists any change that [`commit_all`] would take; ignored files,
+/// untracked folders that are git repositories of their own and submodules that the person didn't
+/// move do not count.
 pub fn is_dirty(root: &Path, opts: &GitOptions) -> Result<bool, GitError> {
     check_root(root)?;
     // Untracked files are named explicitly so a user's `status.showUntrackedFiles=no` cannot hide
@@ -500,15 +534,21 @@ pub fn is_dirty(root: &Path, opts: &GitOptions) -> Result<bool, GitError> {
     if !out.status.success() {
         return Err(out.failed(&args));
     }
-    let mut entries = out.stdout.split(|&b| b == 0).filter(|e| !e.is_empty());
-    match entries.next() {
-        None => Ok(false),
-        // Git names a folder of new files and one that only holds such a repository alike.
-        Some(first) if branch::new_folder(first) && entries.all(branch::new_folder) => {
-            Ok(!nested::only_repositories(root, opts)?)
+    let (mut folders, mut submodules) = (false, Vec::new());
+    for entry in out.stdout.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+        if branch::new_folder(entry) {
+            folders = true;
+        } else if let Some(path) = submodules::changed(entry, root) {
+            submodules.push(path);
+        } else {
+            return Ok(true);
         }
-        Some(_) => Ok(true),
     }
+    // Git names a folder of new files and one that only holds such a repository alike.
+    if folders && !nested::only_repositories(root, opts)? {
+        return Ok(true);
+    }
+    Ok(!submodules::none_moved(&submodules, root, opts)?)
 }
 
 /// One call that changes the repository, its failure carrying git's text.

@@ -98,38 +98,43 @@ pub enum ConflictKind {
 }
 
 /// Fetch the upstream of the branch HEAD is on and bring the branch onto it: a fast-forward when
-/// nothing is unpushed, otherwise the files that git's merge of both sides gives. The unpushed commits
-/// stay apart where a rebase of them ends in the same files, else they become one. A merge that stops
-/// falls back to the remote tip, keeping each conflicted path's local bytes under `copies`. A detached
-/// HEAD, a missing upstream or any uncommitted change refuses before any ref is touched; the tip
-/// from before is kept at `refs/apinata/pre-sync`. When the team replaced its history, only what came
-/// after the last commit shared with the old one is replayed, which is `Rewritten`; old histories that
-/// disagree, and commits that only another branch dropped, are the error of that name. A file in the
-/// way that git does not track here is `InTheWay`, a git repository of its own that would be written
-/// into is `RepositoryInTheWay`, and nothing is moved. Neither is it without a commit in common,
-/// which is `NoSharedCommit`, nor when the fallback would drop a file of the team's for a file or
-/// folder of mine, which is `FileAgainstFolder`. When another program moves the branch meanwhile, the
-/// pull starts over once.
+/// nothing is unpushed, otherwise the files that git's merge of both sides gives. The unpushed
+/// commits stay apart where a rebase of them ends in the same files, else they become one. A merge
+/// that stops falls back to the remote tip, keeping each conflicted path's local bytes under
+/// `copies`. A detached HEAD, a missing upstream or an uncommitted change refuses before any ref is
+/// touched. A submodule that the person moved is a change; one that the branch moved past, or with
+/// only edits inside, isn't, and its folder stays as it is. The tip from before is kept at
+/// `refs/apinata/pre-sync`. When the team replaced its history, only what came after the last commit
+/// shared with the old one is replayed, which is `Rewritten`; old histories that disagree, and
+/// commits that only another branch dropped, are the error of that name. A file in the way that git
+/// does not track here is `InTheWay`, a git repository of its own that would be written into is
+/// `RepositoryInTheWay`, a submodule that files would replace although it may have commits the
+/// branch's version lacks is `SubmoduleInTheWay`, and nothing is moved. Neither is it without a
+/// commit in common, which is `NoSharedCommit`, nor when the fallback would drop a file of the team's
+/// for a file or folder of mine, which is `FileAgainstFolder`. When another program moves the branch
+/// meanwhile, the pull starts over once.
 pub fn rebase_pull(
     root: &Path,
     copies: &Path,
     cancel: &CancelFlag,
     opts: &GitOptions,
 ) -> Result<RebasePulled, SyncError> {
-    pull_or_stop(root, copies, cancel, opts).map_err(|stop| stop.error)
+    pull_or_stop(root, copies, cancel, opts).map_err(|stop| *stop.error)
 }
 
 /// Why a pull stopped.
 pub(crate) struct PullStop {
-    pub(crate) error: SyncError,
+    pub(crate) error: Box<SyncError>,
     /// The fetch failed, so the error says nothing of what is here.
     pub(crate) fetch: bool,
 }
 
 impl From<SyncError> for PullStop {
     fn from(error: SyncError) -> Self {
-        let fetch = false;
-        Self { error, fetch }
+        Self {
+            error: Box::new(error),
+            fetch: false,
+        }
     }
 }
 
@@ -144,10 +149,7 @@ pub(crate) fn pull_or_stop(
         match pull_once(root, copies, cancel, opts) {
             // Dirty with a clean tree: HEAD moved, for one because another window finished the
             // same pull first. That is no edit of the user's.
-            Err(PullStop {
-                error: SyncError::Dirty,
-                ..
-            }) => {
+            Err(stop) if matches!(*stop.error, SyncError::Dirty) => {
                 branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
             }
             done => return done,
@@ -181,7 +183,7 @@ fn pull_once(
     write_step(&["update-ref", PRE_SYNC, &local], root, opts)?;
     team_tips::remember_last(root, &local, &remote, &tracking, opts);
     branch::fetch_only(root, &remote, cancel, opts).map_err(|e| PullStop {
-        error: from_fetch(e),
+        error: Box::new(from_fetch(e)),
         fetch: true,
     })?;
     if cancel.is_cancelled() {
@@ -1179,7 +1181,7 @@ fn move_under(
             let _ = settle::drop_ref(root, settle::MOVE_REF, &id, opts);
             // An edit git was told not to look at can't be committed, so only git's text helps.
             return Err(match branch::ready(root, opts, Untracked::Refuse) {
-                Ok(()) => failed(redact_url(&done.text())),
+                Ok(_) => failed(redact_url(&done.text())),
                 Err(e) => from_switch(e),
             });
         }

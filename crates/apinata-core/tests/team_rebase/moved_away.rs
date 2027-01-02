@@ -201,7 +201,9 @@ fn a_submodule_moved_by_hand_stops_the_commit() {
             let col = with_submodule_at(&sb, "d/sub");
             edit(&sb, &col, &[("d/x.yml", Some("x\n"))]);
             if moved_on {
-                edit(&sb, &col.join("d/sub"), &[("s.yml", Some("2\n"))]);
+                write(&col, "d/sub/s.yml", "2\n");
+                let commit = ["commit", "-q", "-a", "-m", "edit"];
+                sb.git_ago(100, &col.join("d/sub"), &commit);
             }
             mv(&col, from, to);
             assert_eq!(told(&sb, &col), submodule("d/sub", now));
