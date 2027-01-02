@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Replaces vendor/gpui_platform_linux with a release of that crate from crates.io and rewrites its
-# record, UPSTREAM.toml, and its THIRD-PARTY.md row. Everything changes or nothing does.
+# Replaces vendor/gpui_platform_linux with a release of that crate from crates.io, applies our fix,
+# vendor/gpui_platform_linux.patch, and rewrites its record, UPSTREAM.toml, and its THIRD-PARTY.md
+# row. Everything changes or nothing does: a release the patch no longer fits stops it, and the
+# patch then has to be redone for that release first.
 #   scripts/vendor-gpui-linux.sh VERSION
 # VENDOR_CRATE=<file> with VENDOR_SHA256 reads a local archive instead of downloading, and
 # VENDOR_ROOT=<dir> works on another tree, so the tests never reach the network.
@@ -53,6 +55,9 @@ rm -f "$new/Cargo.lock"
   printf '\n# Its own workspace, so cargo never walks up into an enclosing checkout.\n[workspace]\n'
 } > "$work/manifest"
 mv "$work/manifest" "$new/Cargo.toml"
+
+patch --directory="$new" --strip=1 --fuzz=0 --no-backup-if-mismatch --input="$DEST.patch" ||
+  die "vendor/$NAME.patch does not fit $version; nothing was changed"
 
 hashes > "$work/ours"
 # The record keeps its own introduction and gets everything below it anew.

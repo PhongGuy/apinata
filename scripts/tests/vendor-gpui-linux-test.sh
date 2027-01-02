@@ -32,6 +32,14 @@ tree() {
   echo old > "$WORK/$1/vendor/$NAME/gone-in-the-new-release"
   printf 'before\n| `vendor/%s/` | %s 0.1.0 | https://x/%s-0.1.0.crate (SHA-256 `00`), changed | per file |\nafter\n' \
     "$NAME" "$NAME" "$NAME" > "$WORK/$1/THIRD-PARTY.md"
+  cat > "$WORK/$1/vendor/$NAME.patch" <<'P'
+--- a/src/linux/x11/client.rs
++++ b/src/linux/x11/client.rs
+@@ -1 +1,2 @@
+-fn keys() {}
++// Modified by the Apinata project.
++fn keys() { /* fixed */ }
+P
   cp -r "$WORK/$1" "$WORK/$1.before"
 }
 
@@ -63,6 +71,8 @@ test_a_release_replaces_the_copy_and_its_record() {
   local changed=${record#*\[changed\]} files=${record#*\[files\]}
   changed=${changed%%\[added\]*}
   [[ $changed == *"\"Cargo.toml\" = \"$(hash_of "$copy/Cargo.toml")\""* ]] || fail "changed: $changed"
+  grep -q fixed "$copy/$CLIENT" || fail "the patch was not applied"
+  [[ $changed == *"\"$CLIENT\" = \"$(hash_of "$copy/$CLIENT")\""* ]] || fail "changed: $changed"
   for name in Cargo.toml Cargo.lock "$CLIENT"; do
     [[ $files == *"\"$name\" = \"$(hash_of "$WORK/release/$NAME-0.9.0/$name")\""* ]] || fail "files: $name"
   done
@@ -82,6 +92,20 @@ test_an_unexpected_notice_row_changes_nothing() {
   tree norow
   echo 'no row' | tee "$WORK/norow/THIRD-PARTY.md" > "$WORK/norow.before/THIRD-PARTY.md"
   refused norow 0.9.2 "no row"
+}
+
+test_a_release_the_patch_does_not_fit_changes_nothing() {
+  tree moved
+  release 0.9.3 'fn other() {}'
+  refused moved 0.9.3 "a patch that does not fit"
+  grep -q "$NAME.patch" "$WORK/out" || fail "the message does not name the patch: $(cat "$WORK/out")"
+}
+
+test_a_missing_patch_changes_nothing() {
+  tree nopatch
+  rm "$WORK/nopatch/vendor/$NAME.patch" "$WORK/nopatch.before/vendor/$NAME.patch"
+  release 0.9.4 'fn keys() {}'
+  refused nopatch 0.9.4 "no patch"
 }
 
 test_a_missing_version_is_refused() {

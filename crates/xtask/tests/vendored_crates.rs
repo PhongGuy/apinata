@@ -170,6 +170,41 @@ fn both_workspaces_build_the_vendored_copies() {
     }
 }
 
+/// A bump replaces the files and applies this patch, so a fix missing from it would be lost there.
+#[cfg(unix)]
+#[test]
+fn the_patch_holds_every_line_we_changed_in_the_linux_toolkit() {
+    let [_, toolkit] = &CRATES;
+    let (dir, record) = (toolkit.dir(), toolkit.record());
+    let work = tempfile::tempdir().unwrap();
+    let changed = record["changed"].as_table().unwrap().keys();
+    // The script that vendors a release writes this one's lines itself.
+    let changed: Vec<_> = changed.filter(|name| *name != "Cargo.toml").collect();
+    assert!(!changed.is_empty(), "the fix is gone");
+    for name in &changed {
+        let to = work.path().join(name);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, read(&format!("{dir}/{name}"))).unwrap();
+    }
+    let out = Command::new("patch")
+        .args(["--reverse", "--strip=1", "--fuzz=0", "--input"])
+        .arg(xtask::workspace_root().join(format!("{dir}.patch")))
+        .current_dir(work.path())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    for name in changed {
+        let released = sha256(&std::fs::read(work.path().join(name)).unwrap());
+        let recorded = record["files"][name.as_str()].as_str();
+        assert_eq!(
+            recorded,
+            Some(released.as_str()),
+            "{name} without the patch is not the release's"
+        );
+    }
+}
+
 #[test]
 fn the_app_reads_x11_keys_through_our_copy_alone() {
     // Whatever talks to X11 input methods is what reads the keys, under any name it goes by. Only

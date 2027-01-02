@@ -6,13 +6,19 @@
 # Dependabot never bumps this copy. The advisories workflow asks OSV about `version` every day.
 # When gpui-kit moves to a new release of this crate, cargo only warns that the copy is unused and
 # that xtask test goes red. Then run `scripts/vendor-gpui-linux.sh VERSION`, which replaces the
-# files here and everything below this introduction, and `scripts/key-check.sh`.
+# files here and everything below this introduction and applies vendor/gpui_platform_linux.patch,
+# and `scripts/key-check.sh`.
+#
+# The patch changes src/linux/x11/client.rs in two places. It asks the X server to repeat a held
+# key as presses alone, without a made-up key release before each one. And when a second key
+# release arrives while one still waits, it hands on the first; the published crate loses it.
 version = "0.3.0"
 crate_sha256 = "661f1ddbc3dd778f083f4bdffc931dfc13ad02c6d4c1b6b434c4b85dbcf12f51"
 left_out = ["Cargo.lock"]
 
 [changed]
 "Cargo.toml" = "68a4475db25195908faa4514f57ef8e86004eb6275d33b30ab6503e3ceb7b057"
+"src/linux/x11/client.rs" = "3b39b2b7195105ce301f273dbbe60c6a37a714240688c064bcd6f210da686c69"
 
 [added]
 
