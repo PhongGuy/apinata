@@ -7,6 +7,7 @@ use crate::git_support;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -757,8 +758,8 @@ fn set_aside(dir: &Path) -> String {
     names.remove(0)
 }
 
-/// A trash during whose restores another program writes `text` to `file`, and whose restores fail
-/// from number `fail_from` on, counted from 1.
+/// A trash during whose restores another program writes `text` to `file`, and an edit through
+/// `open` if it holds a file, and whose restores fail from number `fail_from` on, counted from 1.
 #[derive(Debug)]
 struct Meddled {
     bin: FakeBin,
@@ -767,6 +768,7 @@ struct Meddled {
     fail_from: u32,
     error: fn() -> TrashError,
     restores: Mutex<u32>,
+    open: Mutex<Option<fs::File>>,
 }
 
 impl Meddled {
@@ -778,7 +780,13 @@ impl Meddled {
             fail_from,
             error: || TrashError::Failed("no way back".into()),
             restores: Mutex::new(0),
+            open: Mutex::new(None),
         }
+    }
+    /// Opens `path` as a program does that saves into the file it has open.
+    fn hold(&self, path: &Path) {
+        let file = fs::OpenOptions::new().write(true).open(path);
+        *self.open.lock().expect("lock") = Some(file.expect("open"));
     }
 }
 
@@ -791,6 +799,9 @@ impl Trash for Meddled {
     }
     fn restore(&self, handle: &TrashHandle) -> Result<(), TrashError> {
         fs::write(&self.file, self.text).expect("written");
+        if let Some(open) = self.open.lock().expect("lock").as_mut() {
+            open.write_all(b"edited\n").expect("saved");
+        }
         let mut restores = self.restores.lock().expect("lock");
         *restores += 1;
         if *restores >= self.fail_from {
@@ -896,5 +907,44 @@ fn a_version_gone_from_the_trash_is_not_said_to_be_there() {
         got.expect_err("refused").to_string(),
         "the trash could not give back b.yml: it is no longer in the trash; \
          your version of c.yml is still in the trash"
+    );
+}
+
+#[test]
+fn an_edit_saved_into_gits_copy_during_an_undo_is_kept_and_named() {
+    let sb = Sandbox::new();
+    let (_repo, col) = committed(&sb);
+    write(&col, "a.yml", "mine\n");
+    let bin = Meddled::new(col.join("other.txt"), "", NEVER);
+    let done = discard(&col, &["a.yml"], &bin, &sb.options()).expect("discards");
+    bin.hold(&col.join("a.yml"));
+    let got = undo_discard(&col, &done, &bin, &sb.options());
+    assert_eq!(read(&col, "a.yml"), b"mine\n");
+    let aside = set_aside(&col);
+    assert_eq!(read(&col, &aside), b"edited\n");
+    assert_eq!(
+        got.expect_err("stops").to_string(),
+        format!("a.yml is back as it was before the discard; an edit made meanwhile is in {aside}")
+    );
+}
+
+#[test]
+fn an_edit_in_gits_copy_is_named_when_the_trash_failed_too() {
+    let sb = Sandbox::new();
+    let (_repo, col) = committed(&sb);
+    write(&col, "a.yml", "mine\n");
+    let bin = Meddled::new(col.join("a.yml"), "theirs\n", 1);
+    let done = discard(&col, &["a.yml"], &bin, &sb.options()).expect("discards");
+    bin.hold(&col.join("a.yml"));
+    let got = undo_discard(&col, &done, &bin, &sb.options());
+    assert_eq!(read(&col, "a.yml"), b"theirs\n");
+    let aside = set_aside(&col);
+    assert_eq!(read(&col, &aside), b"edited\n");
+    assert_eq!(
+        got.expect_err("refused").to_string(),
+        format!(
+            "the trash could not give back a.yml: no way back; an edit made meanwhile is in \
+             {aside}; your version of a.yml is still in the trash"
+        )
     );
 }

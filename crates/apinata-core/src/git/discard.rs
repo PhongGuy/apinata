@@ -231,10 +231,11 @@ pub fn discard(
 
 /// Undo `discarded` under the repository lock: each trashed version comes back in place of git's
 /// restored copy, which is set aside first and returned if the trash cannot give the version
-/// back, unless something else has the name by then. Refused before anything moves with `Changed`
-/// when a path no longer holds what the discard left there, with `Malformed` when one is under a
-/// symlink, and with `CannotUndo` when something was dropped that no trash kept. Each path is
-/// looked at again right before its turn; an undo that stops midway is `Stranded`.
+/// back, unless something else has the name by then. A copy edited meanwhile is kept and ends the
+/// undo. Refused before anything moves with `Changed` when a path no longer holds what the discard
+/// left there, with `Malformed` when one is under a symlink, and with `CannotUndo` when something
+/// was dropped that no trash kept. Each path is looked at again right before its turn; an undo
+/// that stops midway is `Stranded`.
 pub fn undo_discard(
     root: &Path,
     discarded: &Discarded,
@@ -262,7 +263,10 @@ pub fn undo_discard(
             let mut cause = stop.cause.to_string();
             if let Some(aside) = stop.aside {
                 let path = file.path.display();
-                cause += &format!("; the committed version of {path} was set aside as {aside}");
+                cause += &match stop.edited {
+                    true => format!("; an edit made meanwhile is in {aside}"),
+                    false => format!("; the committed version of {path} was set aside as {aside}"),
+                };
             }
             return Err(DiscardError::Stranded {
                 paths: (left.iter().filter(|f| f.trashed.is_some()))
@@ -314,6 +318,8 @@ struct Stop {
     moved: bool,
     // The name git's copy was left under. Its folder may have moved, so the name has to do.
     aside: Option<String>,
+    // Whether git's copy was written to after it was set aside.
+    edited: bool,
 }
 
 // Brings one file back from the trash in place of git's copy.
@@ -328,6 +334,7 @@ fn give_back(
         in_trash: true,
         moved: false,
         aside: None,
+        edited: false,
     };
     unchanged(root, file).map_err(untouched)?;
     let full = root.join(&file.path);
@@ -342,15 +349,26 @@ fn give_back(
     let back = trash.restore(handle);
     let returned = back.is_ok();
     let in_trash = !matches!(back, Ok(()) | Err(TrashError::Missing));
+    let mut edited = false;
     let cause = if under_link(root, &file.path) {
         // Git's copy stays where it was set aside, since its path now leads elsewhere.
         behind_link(&file.path)
     } else {
+        // A program that had git's copy open may have saved into it since.
+        let print = aside.as_deref().map_or(Ok(None), fingerprint);
+        edited = matches!(&print, Ok(Some(now)) if Some(*now) != file.restored);
         match back {
-            Ok(()) => match aside.as_ref().map_or(Ok(()), fs::remove_file) {
-                Ok(()) => return Ok(()),
-                Err(e) => GitError::Io(e).into(),
-            },
+            Ok(()) if edited => malformed(&file.path, "is back as it was before the discard"),
+            Ok(()) => {
+                let removed = match (&aside, print) {
+                    (Some(aside), Ok(Some(_))) => fs::remove_file(aside),
+                    (_, print) => print.map(drop),
+                };
+                match removed {
+                    Ok(()) => return Ok(()),
+                    Err(e) => GitError::Io(e).into(),
+                }
+            }
             Err(e) => {
                 aside = aside.filter(|a| !free_for_copy(&full) || fs::rename(a, &full).is_err());
                 DiscardError::Trash {
@@ -368,6 +386,7 @@ fn give_back(
         in_trash,
         moved: returned || aside.is_some(),
         aside,
+        edited,
     })
 }
 
