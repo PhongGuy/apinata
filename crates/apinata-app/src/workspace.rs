@@ -681,11 +681,12 @@ pub enum GitWrite {
 pub enum GitWriteDone {
     /// A stage, unstage or undone discard went through.
     Done,
-    /// The rest was staged.
+    /// The stage went through, with something to say about it.
     LeftOut {
-        /// These collection-relative files still have a conflict.
+        /// These collection-relative files still have a conflict and were left out.
         conflicts: Vec<PathBuf>,
-        /// Names the submodules left out and says what to do.
+        /// Names the submodules left out and says what to do, and those staged at a version that may
+        /// lack the team's last update.
         submodules: Option<String>,
     },
     /// The file's changes were discarded; what an undo needs to bring them back.
@@ -716,16 +717,23 @@ enum Told {
     Behind,
 }
 
-// How a stage ended, with the conflicted files and the submodules it left out.
+// How a stage ended, with the conflicted files and the submodules to tell about. Once staged, a
+// submodule is no move of the person's anymore, so no later commit would say what it may lack.
 fn staged_done(staged: Result<Staged, GitError>) -> GitWriteDone {
     match staged {
-        Ok(done) => match (done.conflicts, done.submodules.left_out_text()) {
-            (conflicts, None) if conflicts.is_empty() => GitWriteDone::Done,
-            (conflicts, submodules) => GitWriteDone::LeftOut {
-                conflicts,
-                submodules,
-            },
-        },
+        Ok(done) => {
+            let notes = &done.submodules;
+            let texts = [notes.left_out_text(), notes.staged_behind_text()];
+            let texts: Vec<String> = texts.into_iter().flatten().collect();
+            let submodules = (!texts.is_empty()).then(|| texts.join(" "));
+            match (done.conflicts, submodules) {
+                (conflicts, None) if conflicts.is_empty() => GitWriteDone::Done,
+                (conflicts, submodules) => GitWriteDone::LeftOut {
+                    conflicts,
+                    submodules,
+                },
+            }
+        }
         Err(e) => GitWriteDone::Failed(e.to_string()),
     }
 }

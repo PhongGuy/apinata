@@ -352,11 +352,11 @@ pub enum Notice {
     Committed(String),
     /// Git refused or failed; its text, verbatim.
     Failed(String),
-    /// Stage all left something out.
+    /// Stage all left something out, or staged a submodule that may lack the team's last update.
     LeftOut {
         /// These files still have a conflict.
         conflicts: Vec<PathBuf>,
-        /// Names the submodules left out and says what to do.
+        /// Names these submodules and says what to do.
         submodules: Option<String>,
     },
     /// Git has no name and email; the identity form shows, with why the last Save was refused.

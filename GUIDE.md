@@ -186,7 +186,8 @@ git, and nothing is staged. Resolve the file, then name it to say so. In the app
 Stage all in the Changes dialog stages the rest and says which files it left out;
 tick a file's box once it is resolved. Stage all also leaves out a folder that
 is a git repository of its own. Its row is marked "repository", and ticking the row
-adds it. A submodule your branch moved past is left out too.
+adds it. A submodule your branch moved past is left out too, and the dialog says when one
+that you moved yourself may not include your team's last update of it.
 
 A folder that is a git repository of its own, such as a submodule somebody
 removed, is left out by a folder or `--all`, and a note names it. Name the folder

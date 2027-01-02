@@ -317,6 +317,27 @@ fn stage_all_names_the_submodule_it_left_out(cx: &mut TestAppContext) {
     );
 }
 
+/// A commit from here on finds nothing that I moved, so this is the last chance to say it.
+#[gpui_kit::test]
+fn stage_all_says_when_a_submodule_may_lack_the_teams_update(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let col = changed(&sb);
+    let ids = sb.left_behind_submodule(col.path(), "sub");
+    for (ago, to) in [(5000, &ids[2]), (4000, &ids[0])] {
+        sb.git_ago(ago, &col.path().join("sub"), &["checkout", "-q", to]);
+    }
+    let s = git_started(cx, &sb, &col);
+    open_on(cx, &s, col.path());
+    click(cx, &s, "changes-toggle-all");
+    idle(cx, &s);
+    wait_for(cx, "the files staged", |cx| stages(cx) == [Staged, Staged]);
+    assert_eq!(cached(&sb, &col), "a.yml,new.yml,sub");
+    assert_eq!(
+        label(cx, &s, "changes-notice").as_deref(),
+        Some("Staged sub at your version, which may not include your team's last update of it.")
+    );
+}
+
 #[gpui_kit::test]
 fn stage_all_names_a_conflict_and_a_submodule(cx: &mut TestAppContext) {
     let sb = Sandbox::new();
