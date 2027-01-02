@@ -19,6 +19,7 @@ use super::{
 use crate::collection::{Collection, FOLDER_FILE, ROOT_FILE};
 use crate::edit::{AuthSpec, KeyValue, Variable};
 use crate::error::TreeError;
+use crate::in_place::Kind;
 use crate::item_path::ItemPath;
 use crate::secrets::SecretStore;
 
@@ -78,12 +79,32 @@ fn place_each(
         match place_items(collection, &folder, bundle, secrets) {
             Ok(one) => placed.push(one),
             Err(e) => {
-                let _ = fs::remove_dir_all(collection.root().join(folder.as_str()));
+                let _ = collection.spot(&folder, Kind::Folder).remove_dir_all();
                 return Err(PlaceError::Items(e));
             }
         }
     }
     Ok(placed)
+}
+
+/// [`ensure_folder`], then [`place_items`]. When either fails, the topmost folder this call made
+/// goes again with all in it, and the collection is read again.
+pub fn place_in_folder(
+    collection: &mut Collection,
+    segments: &[String],
+    bundle: &ImportBundle,
+    secrets: &dyn SecretStore,
+) -> Result<Placed, ImportError> {
+    let mut made = None;
+    let placed = make_folders(collection, segments, &mut made)
+        .and_then(|folder| place_items(collection, &folder, bundle, secrets));
+    if placed.is_err()
+        && let Some(made) = made
+    {
+        let _ = collection.spot(&made, Kind::Folder).remove_dir_all();
+        collection.catch_up();
+    }
+    placed
 }
 
 /// The folder at `segments` under the root, created where missing. Fails with
@@ -92,6 +113,16 @@ fn place_each(
 pub fn ensure_folder(
     collection: &mut Collection,
     segments: &[String],
+) -> Result<ItemPath, ImportError> {
+    make_folders(collection, segments, &mut None)
+}
+
+/// [`ensure_folder`], which also puts the topmost folder it creates into `made`, even when it
+/// fails later. The disk name can differ from the segment, so only the creation knows it.
+fn make_folders(
+    collection: &mut Collection,
+    segments: &[String],
+    made: &mut Option<ItemPath>,
 ) -> Result<ItemPath, ImportError> {
     let bad = |problem: String| ImportError::Folder { problem };
     let io_error = |path: &Path, source: io::Error| ImportError::Io {
@@ -118,6 +149,7 @@ pub fn ensure_folder(
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 folder = collection.create_folder(&folder, segment)?;
+                made.get_or_insert_with(|| folder.clone());
             }
             Err(e) => return Err(io_error(&path, e)),
         }
@@ -269,21 +301,29 @@ pub fn place_items(
 /// What a failed placement takes back: the copied top-level paths, the settings file's bytes
 /// before it was written, and the environments it added with their stored secrets.
 struct Undo {
-    copied: Vec<PathBuf>,
+    copied: Vec<(PathBuf, Kind)>,
     settings: Option<(PathBuf, Vec<u8>)>,
     environments: Vec<String>,
 }
 
 impl Undo {
     fn run(&self, collection: &mut Collection, secrets: &dyn SecretStore) {
-        for path in &self.copied {
-            let _ = if path.is_dir() {
-                fs::remove_dir_all(path)
-            } else {
-                fs::remove_file(path)
+        // What lies behind a folder that was swapped meanwhile is not this import's, so each step
+        // asks the disk again and leaves it alone.
+        for (path, kind) in &self.copied {
+            let Some(item) = collection.item_path(path) else {
+                continue;
+            };
+            let spot = collection.spot(&item, *kind);
+            let _ = match kind {
+                Kind::File => spot.remove_file(),
+                Kind::Folder => spot.remove_dir_all(),
             };
         }
-        if let Some((path, bytes)) = &self.settings {
+        if let Some((path, bytes)) = &self.settings
+            && let Some(item) = collection.item_path(path)
+            && collection.spot(&item, Kind::File).check().is_ok()
+        {
             let _ = fs::write(path, bytes);
         }
         for name in &self.environments {
@@ -368,12 +408,12 @@ fn write_root(
 
 /// Copy the listed `items` of a staged collection into `dest`, whatever their names start with.
 /// What the staging made for itself, such as its root file, is no item and stays behind. Each
-/// top-level path made is pushed on `copied` so a failure can undo it.
+/// top-level path made is pushed on `copied`, with what it is, so a failure can undo it.
 fn copy_items(
     staged: &Path,
     items: &[ItemPath],
     dest: &Path,
-    copied: &mut Vec<PathBuf>,
+    copied: &mut Vec<(PathBuf, Kind)>,
 ) -> io::Result<()> {
     // A folder is copied whole, so the first part of each path is enough.
     let names: BTreeSet<&str> = items.iter().filter_map(|i| i.segments().next()).collect();
@@ -384,8 +424,9 @@ fn copy_items(
         if fs::symlink_metadata(&to).is_ok() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
-        copied.push(to.clone());
-        copy_tree(&staged.join(name), &to)?;
+        let from = staged.join(name);
+        copied.push((to.clone(), Kind::of(from.is_dir())));
+        copy_tree(&from, &to)?;
     }
     Ok(())
 }
@@ -402,3 +443,6 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
         fs::copy(from, to).map(|_| ())
     }
 }
+
+#[cfg(test)]
+mod tests;

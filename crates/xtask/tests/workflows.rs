@@ -1210,6 +1210,7 @@ fn windows_runs_on_every_push_and_pull_request() {
             "cargo test -p apinata-core --locked --lib git::team_tips::",
             "cargo test -p apinata-core --locked --lib env_ops::",
             "cargo test -p apinata-core --locked --lib collection::tree::failure_tests::",
+            "cargo test -p apinata-core --locked --lib import::place::",
             "cargo test -p apinata-core --locked --lib keychain::tests::a_case_only_rename_keeps_the_secret_in_the_credential_manager -- --ignored"
         ]
     );
