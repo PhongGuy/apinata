@@ -834,9 +834,7 @@ impl Collection {
         };
         // Everything that can be asked is asked before the disk changes.
         self.check_name_writable(item)?;
-        let dir = parent.to_path(&self.root);
-        let target = unique_rename_target(&old, NewPlace::new(&dir, &parent), &target_name)
-            .map_err(|e| io_error(&old, e))?;
+        let target = self.free_target(item, &parent, &target_name)?;
         if target.path() == item {
             self.write_name(item, name)?;
             return Ok(item.clone());
@@ -930,9 +928,7 @@ impl Collection {
             let checked = self.spot(item, kind).check();
             checked.map_err(|refusal| self.refused(refusal, item, DiskAction::Renamed))?;
         }
-        let dir = parent.to_path(&self.root);
-        let target = unique_rename_target(&old, NewPlace::new(&dir, &parent), &target_name)
-            .map_err(|e| io_error(&old, e))?;
+        let target = self.free_target(item, &parent, &target_name)?;
         if target.path() != item {
             self.rename_on_disk(item, &target, kind, DiskAction::Renamed)?;
         }
@@ -1285,6 +1281,21 @@ impl Collection {
         refusal.for_item(item, action)
     }
 
+    /// The path `item` gets in the folder `dir` under the file name `desired`, numbered when that
+    /// is taken. An item that is off the disk but kept for its unsaved edits keeps its path too,
+    /// since two items under one path could not be told apart.
+    fn free_target(
+        &self,
+        item: &ItemPath,
+        dir: &ItemPath,
+        desired: &str,
+    ) -> Result<Destination, TreeError> {
+        let (old, at) = (item.to_path(&self.root), dir.to_path(&self.root));
+        let held = |path: &ItemPath| self.exists(path);
+        unique_rename_target(&old, NewPlace::new(&at, dir), desired, &held)
+            .map_err(|e| io_error(&old, e))
+    }
+
     /// Rename `from` to `to`, which the caller found free, and let the tree, the load errors and
     /// the drafts follow. A file that failed to load has no node, only its load error.
     fn rename_on_disk(
@@ -1504,12 +1515,7 @@ impl Collection {
         let mut changes = named(&left, close_up(&gap));
         changes.extend(named(&others, numbers.others));
 
-        let old = item.to_path(&self.root);
-        let free_path = || {
-            let at = dir.to_path(&self.root);
-            unique_rename_target(&old, NewPlace::new(&at, &dir), item.file_name())
-                .map_err(|e| io_error(&old, e))
-        };
+        let free_path = || self.free_target(item, &dir, item.file_name());
         // The numbers put the item in order with the rows that have one. Another row may still
         // part it from its target, and then the item would not be where it was put.
         if let Some((line, mut row)) = line {

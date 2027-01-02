@@ -1918,3 +1918,108 @@ fn a_folder_with_a_held_file_keeps_its_name_on_disk_and_inside() {
     assert_ne!(c.folder(&ip("f")).expect("still there").name(), "new");
     assert_eq!(c.rename(&ip("f"), "new", true).expect("renames"), ip("new"));
 }
+
+/// Gives the item at `path` the unsaved docs `text`.
+fn note(c: &mut Collection, path: &str, text: &str) {
+    match c.folder_file_mut(&ip(path)) {
+        Some(file) => file.set_docs(text),
+        None => c.request_mut(&ip(path)).expect("loaded").set_docs(text),
+    };
+}
+
+/// The unsaved docs of the item at `path`.
+fn noted(c: &Collection, path: &str) -> String {
+    let docs = match c.folder(&ip(path)) {
+        Some(folder) => folder.file().map(|file| file.docs()),
+        None => c.request(&ip(path)).map(|request| request.docs()),
+    };
+    docs.expect("loaded")
+}
+
+/// Takes `path` off the disk; the tree keeps it, for the unsaved docs `kept`.
+fn keep_removed(dir: &TempDir, c: &mut Collection, path: &str) {
+    note(c, path, "kept");
+    let at = dir.path().join(path);
+    match at.is_dir() {
+        true => fs::remove_dir_all(&at).expect("rm"),
+        false => fs::remove_file(&at).expect("rm"),
+    }
+    c.reload();
+    assert_eq!(noted(c, path), "kept", "the tree keeps it");
+}
+
+/// Two requests, two folders and a file that does not load. The first of each pair is listed
+/// first, so a lookup by a name both had would find it.
+fn pairs() -> (TempDir, Collection) {
+    open(&[
+        ("opencollection.yml", ROOT),
+        ("login.yml", &request("login", 1)),
+        ("x.yml", &request("x", 2)),
+        ("bad.yml", BROKEN),
+        ("g/folder.yml", &folder("g", 3)),
+        ("g/x.yml", &request("x", 1)),
+        ("h/folder.yml", &folder("h", 4)),
+    ])
+}
+
+#[test]
+fn a_rename_leaves_the_name_of_an_item_kept_for_its_edits() {
+    for (item, name, kept, free, file) in [
+        ("x.yml", "login", "login.yml", "login 1.yml", "login 1.yml"),
+        ("h", "g", "g", "g 1", "g 1/folder.yml"),
+    ] {
+        let (dir, mut c) = pairs();
+        keep_removed(&dir, &mut c, kept);
+        note(&mut c, item, "own");
+        assert_eq!(c.rename(&ip(item), name, true).expect("renames"), ip(free));
+        assert_eq!(
+            (noted(&c, kept), noted(&c, free)),
+            ("kept".into(), "own".into())
+        );
+        let text = fs::read_to_string(dir.path().join(file)).expect("reads");
+        assert!(text.contains(&format!("name: {name}\n")), "{text}");
+        assert!(!exists(&dir, kept));
+    }
+}
+
+#[test]
+fn a_broken_file_leaves_the_name_of_a_request_kept_for_its_edits() {
+    let (dir, mut c) = pairs();
+    keep_removed(&dir, &mut c, "login.yml");
+    let renamed = c.rename_broken_item(&ip("bad.yml"), "login");
+    assert_eq!(renamed.expect("renames"), ip("login 1.yml"));
+}
+
+#[test]
+fn a_move_leaves_the_name_of_a_request_kept_for_its_edits() {
+    let (dir, mut c) = pairs();
+    keep_removed(&dir, &mut c, "g/x.yml");
+    note(&mut c, "x.yml", "own");
+    let moved = c.move_item(&ip("x.yml"), DropTarget::Inside(ip("g")));
+    assert_eq!(moved.expect("moves"), ip("g/x 1.yml"));
+    assert_eq!(noted(&c, "g/x.yml"), "kept");
+    assert_eq!(noted(&c, "g/x 1.yml"), "own");
+}
+
+#[test]
+fn an_item_is_not_put_back_onto_one_kept_for_its_edits() {
+    let (dir, mut c) = pairs();
+    let record = c.seq_record(&[ItemPath::root()]);
+    c.rename(&ip("x.yml"), "new", true).expect("renames");
+    fs::write(dir.path().join("x.yml"), request("x", 1)).expect("write");
+    c.reload();
+    keep_removed(&dir, &mut c, "x.yml");
+    note(&mut c, "new.yml", "own");
+    let before = listing(dir.path());
+    let err = c.place(&ip("new.yml"), &ip("x.yml"), &record);
+    let err = err.expect_err("refused");
+    assert!(
+        matches!(&err, TreeError::Taken { path } if *path == dir.path().join("x.yml")),
+        "{err:?}"
+    );
+    assert_eq!(listing(dir.path()), before);
+    assert_eq!(
+        (noted(&c, "x.yml"), noted(&c, "new.yml")),
+        ("kept".into(), "own".into())
+    );
+}

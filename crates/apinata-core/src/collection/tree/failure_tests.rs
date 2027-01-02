@@ -161,3 +161,50 @@ fn a_name_that_cannot_be_written_is_found_before_any_rename() {
         }
     }
 }
+
+// On Linux a rename between two names of one file succeeds and leaves both, so the old name is
+// taken again when the name inside can't be written.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_name_that_was_taken_meanwhile_is_not_put_back() {
+    const THEIRS: &str = "info:\n  name: theirs\n";
+    let (dir, mut c) = collection();
+    let (old, new) = (dir.path().join("x.yml"), dir.path().join("new.yml"));
+    let mut first = true;
+    let _hook = hook::set(move |_| {
+        if std::mem::take(&mut first) {
+            fs::write(&old, THEIRS)?;
+            fs::hard_link(&old, &new)?;
+        }
+        Ok(())
+    });
+    let err = c.rename(&ip("x.yml"), "new", true).expect_err("refused");
+    assert!(
+        matches!(&err, TreeError::NameNotWritten { moved, folder: false, .. } if *moved == ip("new.yml")),
+        "{err:?}"
+    );
+    let text = fs::read_to_string(dir.path().join("x.yml")).expect("reads");
+    assert_eq!(text, THEIRS);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_rename_in_case_alone_is_taken_back() {
+    for (item, file, name, new) in [
+        ("x.yml", "x.yml", "X", "X.yml"),
+        ("f", "f/folder.yml", "F", "F"),
+    ] {
+        let (dir, mut c) = collection();
+        let _hook = edited_before_the_rename(dir.path().join(file), || Ok(()));
+        let err = c.rename(&ip(item), name, true).expect_err("a conflict");
+        assert!(
+            matches!(&err, TreeError::Conflict { path } if *path == dir.path().join(file)),
+            "{err:?}"
+        );
+        let entries = fs::read_dir(dir.path()).expect("lists");
+        let names: Vec<_> = entries.map(|e| e.expect("entry").file_name()).collect();
+        assert!(names.iter().any(|n| n == item), "{names:?}");
+        assert!(!names.iter().any(|n| n == new), "{names:?}");
+        assert!(c.request(&ip(item)).is_some() || c.folder(&ip(item)).is_some());
+    }
+}
