@@ -34,7 +34,8 @@ pub enum SyncFailure {
         /// Relative to the repository's top folder.
         paths: Vec<String>,
     },
-    /// The pull would write into a git repository of its own; nothing was changed.
+    /// The pull would write into a git repository of its own, or replace a submodule that may have
+    /// commits of the person's; nothing was changed.
     RepositoryInTheWay {
         /// What is in the way and what to do.
         message: String,
@@ -119,7 +120,7 @@ pub fn classify(err: &SyncError) -> SyncFailure {
         let paths = paths.clone();
         return SyncFailure::InTheWay { paths };
     }
-    if let SyncError::RepositoryInTheWay { .. } = err {
+    if let SyncError::RepositoryInTheWay { .. } | SyncError::SubmoduleInTheWay { .. } = err {
         let message = err.to_string();
         return SyncFailure::RepositoryInTheWay { message };
     }

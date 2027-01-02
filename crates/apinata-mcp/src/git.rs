@@ -112,9 +112,14 @@ pub(crate) struct CommitDoc {
     /// The first line of the message.
     pub subject: String,
     /// Names folders that were left out because they are git repositories of their own, and says
-    /// how to add one; absent when there is none.
+    /// how to add one; then, on a new line, submodules left out because they are at another commit
+    /// than the branch has, and what to do; absent when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub left_out: Option<String>,
+    /// Names submodules that were committed at a version that may not include the team's last
+    /// update; absent when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// Stage `args.paths` (when given) and commit what is staged. Refuses before staging when the
@@ -143,6 +148,8 @@ pub(crate) fn commit_paths(
         _ => return Err(format!("{} is not in a git repository.", root.display())),
     };
     let mut left_out = None;
+    let mut note = None;
+    let mut staged_behind = None;
     if let Some(paths) = &args.paths {
         if paths.is_empty() {
             return Err("paths must not be empty; omit it to commit what is staged".to_owned());
@@ -193,19 +200,29 @@ pub(crate) fn commit_paths(
         let staged = stage(root, &wanted, options).map_err(|e| e.to_string())?;
         let folders = staged.repositories.iter();
         let folders: Vec<String> = folders.map(|f| f.display().to_string()).collect();
-        left_out = own_repositories_text(&folders, false);
+        let texts = [
+            own_repositories_text(&folders, false),
+            staged.submodules.left_out_text(),
+        ];
+        let texts: Vec<String> = texts.into_iter().flatten().collect();
+        left_out = (!texts.is_empty()).then(|| texts.join("\n"));
+        note = staged.submodules.behind_text();
+        staged_behind = staged.submodules.staged_behind_text();
     }
     // A file staged between the status read and the commit would still be committed; the window
     // is narrow and the commit only ever holds collection files.
-    // A folder left out can be why there is nothing to commit, so a failure names it too.
-    let done = commit(root, &args.message, options).map_err(|e| match &left_out {
-        Some(text) => format!("{e}\n{text}"),
-        None => e.to_string(),
+    // What was left out can be why there is nothing to commit, so a failure names it too. What is
+    // staged stays so, and the next commit would take it without a word.
+    let done = commit(root, &args.message, options).map_err(|e| {
+        let texts = [Some(e.to_string()), left_out.clone(), staged_behind];
+        let texts: Vec<String> = texts.into_iter().flatten().collect();
+        texts.join("\n")
     })?;
     Ok(CommitDoc {
         short_id: done.short_id,
         subject: done.subject,
         left_out,
+        note,
     })
 }
 

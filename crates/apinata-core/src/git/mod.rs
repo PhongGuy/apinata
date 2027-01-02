@@ -6,7 +6,7 @@
 mod advice;
 pub use advice::{Advice, advised, failure_advice};
 mod autosync;
-pub(crate) use autosync::commit_all_naming;
+pub(crate) use autosync::{LeftOut, commit_all_naming};
 pub use autosync::{
     commit_all, discard_changes, is_dirty, remote_tip, squash_unpushed, tracking_tip, unpushed,
 };
@@ -50,6 +50,9 @@ pub use branch::{
 };
 pub use clone::{CloneError, CloneProgress, CloneRequest, clone_repo};
 pub use stream::CancelFlag;
+mod submodules;
+pub use submodules::SubmoduleNotes;
+pub(crate) use submodules::Untold;
 mod sync;
 mod team_tips;
 pub use team_tips::WayOut;

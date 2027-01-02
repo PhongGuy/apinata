@@ -147,7 +147,10 @@ new one counts as an uncommitted change. A switch stops too and names both kinds
 An untracked folder that is a git repository of its own, and that git does not
 ignore, stops neither, unless files or a submodule would be put into it. Then
 nothing is changed, and the message says what to move. The same happens when
-files would replace a submodule you still have.
+files would replace a submodule you still have and something of yours in it could be
+lost; if that may be commits, the message says to push them first. A submodule of
+this repository may come back to the copy it left there, unless git tracks files in the
+folder or can't read the copy's commit.
 If a switch can't write a file, for example because another program has it open, it
 says so and exits with 0. The next pull, commit or switch writes the file first and
 stops while that still fails. If a pull could not remove a file that your team
@@ -184,7 +187,8 @@ git, and nothing is staged. Resolve the file, then name it to say so. In the app
 Stage all in the Changes dialog stages the rest and says which files it left out;
 tick a file's box once it is resolved. Stage all also leaves out a folder that
 is a git repository of its own. Its row is marked "repository", and ticking the row
-adds it.
+adds it. A submodule your branch moved past is left out too, and the dialog says when one
+that you moved yourself may not include your team's last update of it.
 
 A folder that is a git repository of its own, such as a submodule somebody
 removed, is left out by a folder or `--all`, and a note names it. Name the folder
@@ -193,6 +197,14 @@ If a tracked folder or submodule seems to have been moved there, for example
 because you renamed a folder with a `.git` in it, a folder or `--all` that covers
 both places is refused with exit 3. Nothing is staged then, and the message says
 what to do.
+
+A submodule that your branch moved past, for example because a teammate updated it,
+is left out by a folder or `--all` too, and a note says how to get the branch's
+version. One that you moved yourself is committed, and a note says so when your version
+may not include your team's last update of it. If it isn't clear that you moved it, it
+is left out: name it to commit it. Before you get the branch's version, copy the files in
+the submodule that git ignores to a folder outside your collection's git repository, since
+the command may replace them.
 
 ```sh
 apinata git commit -m "Fix the users URL" users/get-user.yml
@@ -3366,12 +3378,27 @@ runs, and the Team sync dialog lists the folder as long as it is there. Your cop
 stays on your disk. To share it on purpose, use `git submodule add`. With read-only
 access nothing of yours is sent, so the app doesn't name these folders.
 
+A submodule that your branch moved past, for example because a teammate updated it, is
+left out too, and the Team sync dialog says how to get the branch's version. One that
+you moved yourself is committed and sent, and the app tells you when your version may not
+include your team's last update of it. If it isn't clear that you moved it, it is left
+out, and you can commit it with `git add` and its name. Before you get the branch's
+version, copy the files in the submodule that git ignores to a folder outside your
+collection's git repository, since the command may replace them.
+
 If your team puts files or a submodule in the same place, sync stops and changes
 nothing, so that the two are not mixed. The dialog says what to move. If git tracks
 files of your team in the folder, move only its `.git` to a folder outside your
 collection's git repository, and leave the other files where they are. Otherwise move
 everything in it there, hidden files too and `.git` last, and leave the folder itself
-empty.
+empty. A submodule of this repository may come back to the copy it left there, unless git
+tracks files in the folder or can't read the copy's commit.
+
+If your team puts files in the place of a submodule that you still have, sync stops when
+the folder may hold commits that your branch's version lacks. Don't move that folder:
+commit and push what you changed in it, copy the files there that git ignores to a folder
+outside your collection's git repository, and run `git submodule update --init
+--recursive --checkout` with its name in the top folder of your git repository.
 
 Sync also stops when a tracked folder or submodule seems to have been moved into such
 a folder, for example because you renamed a folder with a `.git` in it: going on would
@@ -3866,7 +3893,7 @@ Environments:
 Git:
 
 - `git_status` and `git_diff`: the changed files, and one file's changed sections and line diff since the last commit.
-- `git_commit`: commit collection changes locally. A folder is refused while a file in it has a conflict, and a git repository of its own inside it is left out and named in `left_out`.
+- `git_commit`: commit collection changes locally. A folder is refused while a file in it has a conflict, and a git repository of its own inside it is left out and named in `left_out`. So is a submodule at another commit than the branch has, unless you moved it there. `note` names submodules committed at a version that may not include your team's last update.
 - `git_branches`, `git_switch_branch`, `git_pull` and `git_push`: list and switch branches, and sync with the upstream.
 
 The agent can also work with branches and the remote. `git_branches` lists the
@@ -3876,7 +3903,9 @@ local branches and the remote branches as of the last fetch, and never fetches.
 Untracked files are carried over, unless the branch holds one of them; then the
 switch is refused with the files named. A switch or pull that would put files or a
 submodule into an untracked folder that is a git repository of its own, and that git
-does not ignore, is refused too, and changes nothing. `git_pull`
+does not ignore, is refused too, and changes nothing. A submodule of this repository
+may come back to the copy it left there, unless git tracks files in the folder or
+can't read the copy's commit. `git_pull`
 fast-forwards the current branch to its upstream, and `git_push` pushes it to
 its existing upstream, never forced and never setting a new upstream. Both stop
 when the team replaced the history of the branch. `left` in the answer of

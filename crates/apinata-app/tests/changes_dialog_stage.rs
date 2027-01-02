@@ -239,6 +239,11 @@ fn the_quiet_and_empty_states_have_no_controls(cx: &mut TestAppContext) {
 
 /// In the middle of a merge: `a.yml` is unmerged and `b.yml` edited; rows in that order.
 fn merging(sb: &Sandbox) -> tempfile::TempDir {
+    merging_beside(sb, |_| {})
+}
+
+/// [`merging`] in a collection that `prepare` changed before the branches part.
+fn merging_beside(sb: &Sandbox, prepare: impl FnOnce(&std::path::Path)) -> tempfile::TempDir {
     let col = committed(
         sb,
         &[
@@ -247,6 +252,7 @@ fn merging(sb: &Sandbox) -> tempfile::TempDir {
             ("b.yml", &request("b", "http://x/b")),
         ],
     );
+    prepare(col.path());
     sb.git(col.path(), &["checkout", "-q", "-b", "side"]);
     write(col.path(), "a.yml", &request("a", "http://x/side"));
     sb.commit_all(col.path(), "side");
@@ -274,7 +280,11 @@ fn stage_all_names_the_conflict_it_left_out(cx: &mut TestAppContext) {
     wait_for(cx, "b.yml staged", |cx| stages(cx) == [Unstaged, Staged]);
     assert!(is_unmerged(&sb, &col, "a.yml"));
     let notice = view(cx).read_with(cx, |v, _| v.notice().cloned());
-    assert_eq!(notice, Some(Notice::LeftOut(vec!["a.yml".into()])));
+    let want = Notice::LeftOut {
+        conflicts: vec!["a.yml".into()],
+        submodules: None,
+    };
+    assert_eq!(notice, Some(want));
     assert_eq!(
         label(cx, &s, "changes-notice").as_deref(),
         Some(
@@ -287,6 +297,64 @@ fn stage_all_names_the_conflict_it_left_out(cx: &mut TestAppContext) {
     wait_for(cx, "both staged", |cx| stages(cx) == [Staged, Staged]);
     assert!(!is_unmerged(&sb, &col, "a.yml"));
     assert_eq!(view(cx).read_with(cx, |v, _| v.notice().cloned()), None);
+}
+
+#[gpui_kit::test]
+fn stage_all_names_the_submodule_it_left_out(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let col = changed(&sb);
+    sb.left_behind_submodule(col.path(), "sub");
+    let s = git_started(cx, &sb, &col);
+    open_on(cx, &s, col.path());
+    click(cx, &s, "changes-toggle-all");
+    idle(cx, &s);
+    wait_for(cx, "the files staged", |cx| stages(cx) == [Staged, Staged]);
+    assert_eq!(cached(&sb, &col), "a.yml,new.yml");
+    let text = label(cx, &s, "changes-notice").unwrap();
+    assert!(
+        text.starts_with("Left out: sub. This submodule is at another commit"),
+        "{text}"
+    );
+}
+
+/// A commit from here on finds nothing that I moved, so this is the last chance to say it.
+#[gpui_kit::test]
+fn stage_all_says_when_a_submodule_may_lack_the_teams_update(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let col = changed(&sb);
+    let ids = sb.left_behind_submodule(col.path(), "sub");
+    for (ago, to) in [(5000, &ids[2]), (4000, &ids[0])] {
+        sb.git_ago(ago, &col.path().join("sub"), &["checkout", "-q", to]);
+    }
+    let s = git_started(cx, &sb, &col);
+    open_on(cx, &s, col.path());
+    click(cx, &s, "changes-toggle-all");
+    idle(cx, &s);
+    wait_for(cx, "the files staged", |cx| stages(cx) == [Staged, Staged]);
+    assert_eq!(cached(&sb, &col), "a.yml,new.yml,sub");
+    assert_eq!(
+        label(cx, &s, "changes-notice").as_deref(),
+        Some("Staged sub at your version, which may not include your team's last update of it.")
+    );
+}
+
+#[gpui_kit::test]
+fn stage_all_names_a_conflict_and_a_submodule(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let mut ids = Vec::new();
+    let col = merging_beside(&sb, |root| ids = sb.left_behind_submodule(root, "sub"));
+    // The commits above took the folder's version. The merge brings in the team's.
+    let entry = format!("160000,{},sub", ids[1]);
+    sb.git(col.path(), &["update-index", "--cacheinfo", &entry]);
+    let s = git_started(cx, &sb, &col);
+    open_on(cx, &s, col.path());
+    click(cx, &s, "changes-toggle-all");
+    idle(cx, &s);
+    wait_for(cx, "b.yml staged", |cx| stages(cx) == [Unstaged, Staged]);
+    let text = label(cx, &s, "changes-notice").unwrap();
+    let want = "a.yml still has a conflict, so Stage all left it out. Resolve it, then tick its box. \
+                Left out: sub. This submodule is at another commit";
+    assert!(text.starts_with(want), "{text}");
 }
 
 #[gpui_kit::test]

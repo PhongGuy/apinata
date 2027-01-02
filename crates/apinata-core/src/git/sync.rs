@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::branch::{self, SwitchError, Untracked, lines};
+use super::nested::IGNORED_FILES;
 use super::own_files::path_list;
 use super::rebase::{merge_to, name_a_merge, write_step};
 use super::stream::{CancelFlag, StreamError, git_stream_capture};
@@ -150,7 +151,7 @@ pub enum SyncError {
         paths: Vec<String>,
     },
     /// The move would put files or a submodule into this folder, which is a git repository of its
-    /// own; nothing was changed.
+    /// own and not that submodule's copy; nothing was changed.
     #[error("{}", nested::in_the_way_text("your team", path, *submodule, *tracked))]
     RepositoryInTheWay {
         /// Relative to the repository's top folder.
@@ -159,6 +160,13 @@ pub enum SyncError {
         submodule: bool,
         /// Whether git tracks files in the folder, so that only its `.git` has to leave.
         tracked: bool,
+    },
+    /// The move would put files in the place of this submodule or into its folder, and that, or a
+    /// submodule inside it, may have commits that the branch's version lacks; nothing was changed.
+    #[error("{}", nested::submodule_in_the_way_text("your team", path))]
+    SubmoduleInTheWay {
+        /// Relative to the repository's top folder.
+        path: String,
     },
     /// The branch and its upstream share no commit; nothing was changed.
     #[error(
@@ -172,7 +180,7 @@ pub enum SyncError {
     NoIdentity,
     /// The history of `branch` was replaced, and my branch still holds commits it dropped. Nothing was
     /// moved or sent.
-    #[error("{}", rewritten_text(branch, local, way, *other, paths, repositories))]
+    #[error("{}", rewritten_text(branch, local, way, *other, [paths, repositories, submodules]))]
     Rewritten {
         /// The replaced branch. The remote's name is in front only when it is another one than my
         /// branch goes to.
@@ -186,9 +194,12 @@ pub enum SyncError {
         /// Files that git does not track and the command would replace or delete, and a git
         /// repository of its own that it would write into; they have to be moved first. One in a folder
         /// with tracked files is named by its `.git`. Relative to the repository's top folder.
-        paths: Vec<String>,
+        paths: Box<[String]>,
         /// Those of `paths` that are git repositories of their own, which have to be emptied but stay.
         repositories: Box<[String]>,
+        /// Submodules that the command would put files in the place of although they, or one inside
+        /// them, may have commits that the branch's version lacks. One may be in `repositories` too.
+        submodules: Box<[String]>,
         /// Whether the commits come only from other branches than the one my branch is tied to.
         other: bool,
     },
@@ -237,10 +248,10 @@ fn in_the_way_text(paths: &[String]) -> String {
     )
 }
 
-/// What to move before the command may run, one kind to a line. A repository's folder stays: git may
-/// have a submodule there, and would show the folder as deleted. So do the tracked files of a folder
-/// that is named by its `.git`.
-fn move_first_text(paths: &[String], repositories: &[String]) -> String {
+/// What to move or push before the command may run, one kind to a line. A repository's folder stays:
+/// git may have a submodule there, and would show the folder as deleted. So do the tracked files of a
+/// folder that is named by its `.git`.
+fn move_first_text(paths: &[String], repositories: &[String], submodules: &[String]) -> String {
     let (mut files, mut tracked) = (Vec::new(), Vec::new());
     for path in paths.iter().filter(|path| !repositories.contains(path)) {
         match path.strip_suffix("/.git") {
@@ -255,6 +266,21 @@ fn move_first_text(paths: &[String], repositories: &[String]) -> String {
             "move {} to another folder: git does not track {them}, and the command would write \
              there.",
             path_list(&files)
+        ));
+    }
+    // Before a folder is emptied, which would break its link to its git folder.
+    if !submodules.is_empty() {
+        let (these, them, names, place) = match submodules {
+            [_] => ("the submodule", "it", "its name", "its place"),
+            _ => ("the submodules", "them", "their names", "their place"),
+        };
+        asks.push(format!(
+            "commit and push what you changed in {these} {} or in a submodule inside {them}, copy \
+             {IGNORED_FILES}, and \
+             run git submodule update --init --recursive --checkout with {names} in the top folder of \
+             your git repository: the command would put one or more files in {place}, and there may \
+             be commits that your branch's version lacks.",
+            path_list(submodules)
         ));
     }
     match &tracked[..] {
@@ -297,14 +323,14 @@ fn move_first_text(paths: &[String], repositories: &[String]) -> String {
 
 /// What happened to `branch`, the command that takes the dropped commits out of `local`, and what to
 /// mind about it, one item to a line so that the command can be copied. With `other` it blames nobody,
-/// since the person may have replaced that history from here. `paths` come first.
+/// since the person may have replaced that history from here. What is in the way comes first: the
+/// paths, the repositories among them, and the submodules.
 fn rewritten_text(
     branch: &str,
     local: &str,
     way: &WayOut,
     other: bool,
-    paths: &[String],
-    repositories: &[String],
+    in_the_way: [&[String]; 3],
 ) -> String {
     let removed = format!(
         "The history of {branch} was replaced, and {local} still holds commits that were removed \
@@ -331,9 +357,9 @@ fn rewritten_text(
             "To go back to a state without them",
         ),
     };
-    let first = match paths {
-        [] => " ".to_owned(),
-        _ => move_first_text(paths, repositories),
+    let first = match in_the_way {
+        [[], _, []] => " ".to_owned(),
+        [paths, repositories, submodules] => move_first_text(paths, repositories, submodules),
     };
     let mind = match way {
         WayOut::Rebase { merges: false, .. } => {
@@ -356,10 +382,13 @@ fn rewritten_text(
 }
 
 /// Fetch the upstream of the branch HEAD is on and fast-forward to it. A detached HEAD, an
-/// unborn branch, a missing upstream or any change refuses before the fetch; a diverged branch
-/// is refused after it, with nothing touched, and so is one that would replace a file git does not
-/// track here or write into a git repository of its own, which is `RepositoryInTheWay`, or that holds
-/// commits the upstream dropped, which is `Rewritten`. When the remote's default branch holds those,
+/// unborn branch, a missing upstream or a change refuses before the fetch. A submodule that the
+/// person moved is a change; one that the branch moved past, or with only edits inside, isn't, and its
+/// folder stays as it is. A diverged branch is refused after the fetch, with nothing touched, and so
+/// is one that would replace a file git does not track here, write into a git repository of its own,
+/// which is `RepositoryInTheWay`, or put files in the place of a submodule that may have commits the
+/// branch's version lacks, which is `SubmoduleInTheWay`, or that holds commits the upstream dropped,
+/// which is `Rewritten`. When the remote's default branch holds those,
 /// only a diverged branch is refused, with a merge that keeps their ids.
 /// A file of the team's that a pull before could not remove refuses this one, which is `NotRemoved`;
 /// one that this pull could not remove is told in `left`. Only `cancel` stops the fetch early.
@@ -368,7 +397,8 @@ pub fn pull(root: &Path, cancel: &CancelFlag, opts: &GitOptions) -> Result<Pulle
 }
 
 /// [`pull`], calling `fetched` once the fetch has finished and before the fast-forward starts;
-/// from then on `cancel` no longer stops the pull. A pull refused before the fetch never calls it.
+/// from then on `cancel` no longer stops the pull. A pull refused before the fetch never calls it;
+/// one refused after it, as with `RepositoryInTheWay` or `SubmoduleInTheWay`, has called it.
 /// When another program moves the branch meanwhile, the step after the fetch starts over once.
 pub fn pull_reporting(
     root: &Path,
@@ -1144,9 +1174,9 @@ pub(super) fn from_switch(e: SwitchError) -> SyncError {
         SwitchError::Busy { lock } => SyncError::Busy { lock },
         SwitchError::NotRemoved { path, why } => SyncError::NotRemoved { path, why },
         SwitchError::Failed { stderr } => SyncError::Failed { stderr },
-        e @ (SwitchError::WouldOverwrite { .. } | SwitchError::RepositoryInTheWay { .. }) => {
-            failed(e.to_string())
-        }
+        e @ (SwitchError::WouldOverwrite { .. }
+        | SwitchError::RepositoryInTheWay { .. }
+        | SwitchError::SubmoduleInTheWay { .. }) => failed(e.to_string()),
         SwitchError::Io(e) => SyncError::Io(e),
     }
 }

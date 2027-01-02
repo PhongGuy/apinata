@@ -4241,7 +4241,7 @@ mod tests {
         disagree(&bed, &["a.txt"]);
         let (head, index) = (bed.head(), bed.git(&["ls-files", "-s"]));
         let opts =
-            bed.with_git("case \"$*\" in *\"ls-files -u\"*) echo broken >&2; exit 3 ;; esac");
+            bed.with_git("case \"$*\" in *\"ls-files -s\"*) echo broken >&2; exit 3 ;; esac");
         let got = crate::commit_all(&bed.root, "m", &opts);
         assert!(matches!(got, Err(crate::CommitError::Git(_))), "{got:?}");
         assert_eq!((bed.head(), bed.git(&["ls-files", "-s"])), (head, index));

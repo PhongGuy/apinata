@@ -203,6 +203,14 @@ async fn git_commit_is_listed_as_a_local_write_that_is_not_destructive() {
     assert!(description.contains("hooks"), "{description}");
     assert!(description.contains("has a conflict"), "{description}");
     assert!(description.contains("`left_out`"), "{description}");
+    assert!(
+        description.contains("A submodule at another commit"),
+        "{description}"
+    );
+    assert!(
+        description.contains("`note` names submodules committed at a version"),
+        "{description}"
+    );
 }
 
 #[tokio::test]
@@ -215,6 +223,11 @@ async fn git_pull_and_switch_say_that_a_repository_in_the_way_stops_them() {
         let description = tool.description.as_deref().unwrap_or_default();
         assert!(
             description.contains("git repository of its own"),
+            "{name}: {description}"
+        );
+        assert!(
+            description
+                .contains("may come back to the copy it left there, unless git tracks files"),
             "{name}: {description}"
         );
     }
@@ -604,4 +617,62 @@ async fn git_commit_names_every_repository_it_left_out() {
     );
     let left = sb.git(server.root(), &["status", "--porcelain"]);
     assert_eq!(left, "?? own/\n?? users/two/\n");
+}
+
+#[tokio::test]
+async fn git_commit_names_a_submodule_it_left_out_or_set_back() {
+    let sb = Sandbox::new();
+    let server = edited(&sb).await;
+    let root = server.root();
+    let ids = sb.left_behind_submodule(root, "sub");
+    let args = json!({"message": "all", "paths": ["."]});
+    let got = server.ok("git_commit", args.clone()).await;
+    let text = got["left_out"].as_str().unwrap();
+    assert!(
+        text.starts_with("Left out: sub. This submodule is at another commit"),
+        "{text}"
+    );
+    assert_eq!(got.get("note"), None);
+    assert_eq!(sb.git(root, &["rev-parse", "HEAD:sub"]).trim(), ids[1]);
+    // With nothing else to commit, the refusal says why.
+    let err = server.err("git_commit", args).await;
+    assert!(err.contains("\nLeft out: sub."), "{err}");
+}
+
+#[tokio::test]
+async fn git_commit_says_when_a_submodule_may_lack_the_teams_update() {
+    let sb = Sandbox::new();
+    let server = edited(&sb).await;
+    let root = server.root();
+    let ids = sb.left_behind_submodule(root, "sub");
+    // Two moves of my own after the team's update, which end behind it.
+    sb.git_ago(5000, &root.join("sub"), &["checkout", "-q", &ids[2]]);
+    sb.git_ago(4000, &root.join("sub"), &["checkout", "-q", &ids[0]]);
+    let args = json!({"message": "all", "paths": ["."]});
+    let got = server.ok("git_commit", args).await;
+    assert_eq!(
+        got["note"],
+        "Committed sub at your version, which may not include your team's last update of it."
+    );
+    assert_eq!(got.get("left_out"), None);
+    assert_eq!(sb.git(root, &["rev-parse", "HEAD:sub"]).trim(), ids[0]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_git_commit_says_which_submodule_it_staged_behind_the_team() {
+    let sb = Sandbox::new();
+    let server = edited(&sb).await;
+    let root = server.root();
+    let ids = sb.left_behind_submodule(root, "sub");
+    sb.git_ago(5000, &root.join("sub"), &["checkout", "-q", &ids[2]]);
+    sb.git_ago(4000, &root.join("sub"), &["checkout", "-q", &ids[0]]);
+    let hooks = root.join(".git/hooks");
+    let refuses = "#!/bin/sh\necho nope >&2\nexit 1\n";
+    sb.fake_tool(hooks.to_str().unwrap(), "pre-commit", refuses);
+    let args = json!({"message": "all", "paths": ["."]});
+    let err = server.err("git_commit", args).await;
+    assert!(err.contains("nope"), "{err}");
+    let said = "\nStaged sub at your version, which may not include your team's last update of it.";
+    assert!(err.ends_with(said), "{err}");
 }

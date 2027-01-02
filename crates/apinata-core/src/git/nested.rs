@@ -37,7 +37,8 @@ pub(super) fn only_repositories(root: &Path, options: &GitOptions) -> Result<boo
     Ok(names.all(|name| name.ends_with(b"/")))
 }
 
-/// `add -A` for the whole repository without the folders `left`, named as [`repositories`] does.
+/// `add -A` for the whole repository without the folders `left`: repositories, named as
+/// [`repositories`] does, and submodules, without a `/` at the end.
 pub(super) fn add_all_but(
     left: &[Vec<u8>],
     root: &Path,
@@ -542,5 +543,22 @@ pub(super) fn in_the_way_text(whose: &str, path: &str, submodule: bool, tracked:
         "Nothing was changed: {whose} has {has} {path}, but the folder {path} on this computer is \
          a git repository of its own. Going on could change what your team has there. {advice} \
          Then try again."
+    )
+}
+
+/// What to copy, and to where, before `git submodule update` may replace it.
+pub(super) const IGNORED_FILES: &str =
+    "the files there that git ignores to a folder outside your collection's git repository";
+
+/// Why a move of what `whose` has stops at the submodule in the folder `path`, and what to do. Moving
+/// the folder away would break its link to its git folder, so the commits have to be pushed.
+pub(super) fn submodule_in_the_way_text(whose: &str, path: &str) -> String {
+    format!(
+        "Nothing was changed: {whose} has one or more files in the place of the submodule {path}, and \
+         the folder {path} on this computer may have commits that your branch's version of it lacks. \
+         Commit and push what you changed in it or in a submodule inside it. Copy \
+         {IGNORED_FILES}, since the next step \
+         may replace them. Then run git submodule update --init --recursive --checkout with its name \
+         in the top folder of your git repository, and try again."
     )
 }

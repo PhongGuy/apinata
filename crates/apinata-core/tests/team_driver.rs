@@ -20,6 +20,7 @@ use crate::team_rebase::moved_away::renamed;
 use crate::team_rebase::nested::{
     empty, remove_submodule, repository, tracked_for_a_submodule, with_submodule,
 };
+use crate::team_rebase::submodules::{shared_submodule, team_moves};
 use crate::team_rebase::{base_with, teammate};
 
 use std::path::{Path, PathBuf};
@@ -936,6 +937,149 @@ fn a_repository_of_its_own_is_named_and_sync_goes_on() {
     std::fs::rename(a.join("own"), sb.path().join("away")).unwrap();
     sync.changed();
     wait("the end of it", || sync.status().left_out.is_empty());
+}
+
+/// The folder stays where it is, so git goes on showing it as changed. That starts no commit or pull.
+#[test]
+fn a_submodule_left_behind_is_named_and_sync_rests() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for role in [Role::Write, Role::Read] {
+        let sb = Sandbox::new();
+        let (col, ids) = shared_submodule(&sb, "sub");
+        team_moves(&sb, "sub", &ids[2]);
+        let told = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&told);
+        let config = config(&sb, &col, role).base_options(sb.options_ago(50));
+        let seen = move |_: &apinata_core::team::TeamStatus| {
+            counted.fetch_add(1, Ordering::SeqCst);
+        };
+        let sync = TeamSync::start(config, Box::new(seen));
+        let at = |id: &String| rev(&sb, &col, "HEAD:sub") == *id && at_rest(&sync);
+        wait("their update", || at(&ids[2]));
+        if role == Role::Write {
+            write(&col, "mine.txt", "mine\n");
+            sync.changed();
+            wait("my change there", || origin_has(&sb, "mine.txt", "mine"));
+            wait("the name", || sync.status().submodules.left_out == ["sub"]);
+        }
+        team_moves(&sb, "sub", &ids[3]);
+        sync.remote_moved(None);
+        wait("their second update", || at(&ids[3]));
+        let sent = origin(&sb, &["rev-parse", "main:sub"]).unwrap();
+        assert_eq!(sent.trim(), ids[3]);
+        let want: &[&str] = if role == Role::Write { &["sub"] } else { &[] };
+        assert_eq!(sync.status().submodules.left_out, want, "{role:?}");
+        // One more look finds nothing to do. Each pause is longer than several debounces, so a loop
+        // would go on telling in the second one.
+        let head = rev(&sb, &col, "HEAD");
+        sync.changed();
+        std::thread::sleep(Duration::from_millis(500));
+        wait("rest", || at_rest(&sync));
+        let before = told.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(told.load(Ordering::SeqCst), before, "{role:?}");
+        assert_eq!(rev(&sb, &col, "HEAD"), head, "{role:?}");
+    }
+}
+
+#[test]
+fn a_renamed_submodule_left_behind_is_named() {
+    let sb = Sandbox::new();
+    let (col, ids) = shared_submodule(&sb, "sub");
+    // The folder was cloned at this commit, so only the old name tells whose it is.
+    team_moves(&sb, "sub", &ids[3]);
+    sb.git_ago(6000, &col, &["pull", "-q", "--ff-only"]);
+    sb.git(&col, &["mv", "sub", "renamed"]);
+    let sync = start(config(&sb, &col, Role::Write).base_options(sb.options_ago(50)));
+    wait("the name", || {
+        sync.status().submodules.left_out == ["renamed"]
+    });
+    let top = std::fs::canonicalize(sync.status().submodules.top).unwrap();
+    assert_eq!(top, std::fs::canonicalize(&col).unwrap());
+}
+
+/// I took the submodule back to an older commit. That stays told when a save during the fetch makes
+/// the pull commit once more before anything is shown.
+#[cfg(unix)]
+#[test]
+fn a_submodule_set_back_is_told_even_if_a_save_races_the_pull() {
+    for (raced, name) in [(false, "sub"), (true, "sub"), (false, "renamed")] {
+        let sb = Sandbox::new();
+        let (col, ids) = shared_submodule(&sb, "sub");
+        sb.git_ago(5000, &col.join("sub"), &["checkout", "-q", &ids[0]]);
+        if name != "sub" {
+            sb.git(&col, &["mv", "sub", name]);
+        }
+        let save = "[ -e \"$dir/once\" ] || { : > \"$dir/once\"; echo r > raced.yml; }";
+        let (opts, _) = wrapped(&sb, "races", "fetch", if raced { save } else { ":" }, "");
+        let opts = opts.env("GIT_AUTHOR_DATE", sb.date(50));
+        let opts = opts.env("GIT_COMMITTER_DATE", sb.date(50));
+        let sync = start(config(&sb, &col, Role::Write).base_options(opts));
+        wait("the submodule there", || {
+            origin(&sb, &["rev-parse", &format!("main:{name}")])
+                .is_some_and(|at| at.trim() == ids[0])
+                && settled(&sync)
+        });
+        assert_eq!(origin_has(&sb, "raced.yml", "r"), raced);
+        let told = sync.status().submodules;
+        assert_eq!(told.behind, [name], "raced: {raced}");
+        assert!(told.left_out.is_empty() && told.top.is_dir(), "{told:?}");
+    }
+}
+
+/// The refused commit has staged the submodule, so the next look sees no move of mine anymore.
+#[cfg(unix)]
+#[test]
+fn a_submodule_set_back_is_told_once_a_refused_commit_works() {
+    for then in ["nothing", "undone", "moved on"] {
+        let sb = Sandbox::new();
+        let (col, ids) = shared_submodule(&sb, "sub");
+        let sub = col.join("sub");
+        sb.git_ago(5000, &sub, &["checkout", "-q", &ids[0]]);
+        let rel = col.strip_prefix(sb.path()).unwrap().join(".git/hooks");
+        let refuses = "#!/bin/sh\necho nope >&2\nexit 1\n";
+        let hooks = sb.fake_tool(rel.to_str().unwrap(), "pre-commit", refuses);
+        let config = config(&sb, &col, Role::Write).base_options(sb.options_ago(50));
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&told);
+        let sync = TeamSync::start(
+            config,
+            Box::new(move |status| {
+                seen.lock()
+                    .unwrap()
+                    .extend(status.submodules.behind.clone());
+            }),
+        );
+        wait("the hook block", || {
+            matches!(sync.status().state, TeamState::Blocked(Block::Hook { .. }))
+        });
+        assert_eq!(rev(&sb, &col, ":sub"), ids[0], "{then}: staged");
+        assert!(told.lock().unwrap().is_empty(), "{then}: not committed yet");
+        let (at, named) = match then {
+            "nothing" => (&ids[0], true),
+            "undone" => {
+                sb.git(&col, &["reset", "-q", "--", "sub"]);
+                sb.git_ago(4000, &sub, &["checkout", "-q", &ids[1]]);
+                (&ids[1], false)
+            }
+            _ => {
+                sb.git_ago(4000, &sub, &["checkout", "-q", &ids[2]]);
+                sb.git(&col, &["add", "sub"]);
+                (&ids[2], false)
+            }
+        };
+        write(&col, "mine.txt", "mine\n");
+        std::fs::remove_file(hooks.join("pre-commit")).unwrap();
+        sync.changed();
+        wait("the push", || {
+            origin_has(&sb, "mine.txt", "mine") && settled(&sync)
+        });
+        assert_eq!(rev(&sb, &col, "HEAD:sub"), *at, "{then}");
+        // The pull after the commit may already have taken the line away again.
+        let told = told.lock().unwrap();
+        assert_eq!(told.contains(&"sub".to_owned()), named, "{then}: {told:?}");
+    }
 }
 
 #[cfg(unix)]

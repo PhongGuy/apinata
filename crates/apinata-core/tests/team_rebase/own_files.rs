@@ -351,8 +351,14 @@ fn an_edit_in_a_submodule_is_kept() {
     let sb = Sandbox::new();
     let col = checked_out(&sb, false);
     write(&col, "sub/s.txt", "edited\n");
+    let before = state(&sb, &col);
     let got = pulled(&sb, &col);
-    assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
+    assert!(
+        matches!(&got, Err(SyncError::InTheWay { paths }) if *paths == ["sub/s.txt"]),
+        "{got:?}"
+    );
+    assert_eq!(state(&sb, &col), before);
+    assert!(!marked(&sb, &col), "no move was recorded");
     hide_submodules(&sb, &col);
     stopped(pulled, &sb, &col, &["sub/s.txt"]);
     assert_eq!(text(&col, "sub/s.txt"), "edited\n");
@@ -364,10 +370,23 @@ fn a_commit_in_a_submodule_survives() {
     let col = checked_out(&sb, false);
     write(&col, "sub/s.txt", "mine\n");
     sb.commit_all(&col.join("sub"), "mine");
-    let got = pulled(&sb, &col);
-    assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
-    hide_submodules(&sb, &col);
+    let at = || (state(&sb, &col), rev(&sb, &col.join("sub"), "HEAD"));
+    let before = at();
+    for hidden in [false, true] {
+        if hidden {
+            hide_submodules(&sb, &col);
+        }
+        let got = pulled(&sb, &col);
+        assert!(
+            matches!(&got, Err(SyncError::SubmoduleInTheWay { path }) if path == "sub"),
+            "{got:?}"
+        );
+        assert_eq!(at(), before);
+        assert!(!marked(&sb, &col), "no move was recorded");
+    }
+    sb.git(&col.join("sub"), &["checkout", "-q", "--detach", "HEAD~1"]);
     pulled(&sb, &col).unwrap();
+    assert_eq!(text(&col, "sub"), "a\n");
     let kept = sb.path().join("sub.git");
     let args = [
         "--git-dir",

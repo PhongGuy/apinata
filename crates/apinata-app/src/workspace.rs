@@ -17,8 +17,8 @@ use apinata_core::{
     CommitError, DiscardError, DotenvGit, DraftSnapshot, EnvOverlay, EnvVariable, GIT_TIMEOUT,
     GitError, GitOptions, GitState, GlobalEnvironments, IdentityScope, ItemPath, OpenError,
     PullRange, RequestKind, RuntimeVars, ScriptPhase, SecretName, SecretRenames, SecretStore,
-    StageState, Staged, WorkspaceFile, collection_status_with, commit, discard, ignore_dotenv,
-    init_repo, is_workspace_dir, set_identity, stage, undo_discard, unstage,
+    StageState, Staged, SubmoduleNotes, WorkspaceFile, collection_status_with, commit, discard,
+    ignore_dotenv, init_repo, is_workspace_dir, set_identity, stage, undo_discard, unstage,
 };
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 
@@ -204,6 +204,14 @@ pub enum WorkspaceEvent {
         root: PathBuf,
         /// As in `TeamStatus::left_out`.
         folders: Vec<String>,
+    },
+    /// A commit of team sync in the collection at `root` left these submodules out, or took them at a
+    /// version that may lack the team's last update, and nobody was told yet in this run of the app.
+    TeamSubmodules {
+        /// The collection's root.
+        root: PathBuf,
+        /// As in `TeamStatus::submodules`, with only what is new.
+        notes: SubmoduleNotes,
     },
     /// The read-only team collection at `root` refused its first edit or write of this loop,
     /// or a replace, kind conversion or environment import.
@@ -673,8 +681,14 @@ pub enum GitWrite {
 pub enum GitWriteDone {
     /// A stage, unstage or undone discard went through.
     Done,
-    /// The rest was staged; these collection-relative files still have a conflict and were left out.
-    LeftOut(Vec<PathBuf>),
+    /// The stage went through, with something to say about it.
+    LeftOut {
+        /// These collection-relative files still have a conflict and were left out.
+        conflicts: Vec<PathBuf>,
+        /// Names the submodules left out and says what to do, and those staged at a version that may
+        /// lack the team's last update.
+        submodules: Option<String>,
+    },
     /// The file's changes were discarded; what an undo needs to bring them back.
     Discarded(apinata_core::Discarded),
     /// The commit landed.
@@ -692,11 +706,34 @@ pub enum GitWriteDone {
     IdentityRefused(String),
 }
 
-// How a stage ended, with the conflicted files it left out.
+// What a notice said about a folder or submodule of a team collection.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Told {
+    // A repository of its own, left out.
+    Repository,
+    // A submodule left out.
+    LeftOut,
+    // A submodule committed at a version that may lack the team's last update.
+    Behind,
+}
+
+// How a stage ended, with the conflicted files and the submodules to tell about. Once staged, a
+// submodule is no move of the person's anymore, so no later commit would say what it may lack.
 fn staged_done(staged: Result<Staged, GitError>) -> GitWriteDone {
     match staged {
-        Ok(done) if done.conflicts.is_empty() => GitWriteDone::Done,
-        Ok(done) => GitWriteDone::LeftOut(done.conflicts),
+        Ok(done) => {
+            let notes = &done.submodules;
+            let texts = [notes.left_out_text(), notes.staged_behind_text()];
+            let texts: Vec<String> = texts.into_iter().flatten().collect();
+            let submodules = (!texts.is_empty()).then(|| texts.join(" "));
+            match (done.conflicts, submodules) {
+                (conflicts, None) if conflicts.is_empty() => GitWriteDone::Done,
+                (conflicts, submodules) => GitWriteDone::LeftOut {
+                    conflicts,
+                    submodules,
+                },
+            }
+        }
         Err(e) => GitWriteDone::Failed(e.to_string()),
     }
 }
@@ -763,9 +800,9 @@ pub struct Workspace {
     team_reruns: HashSet<PathBuf>,
     // Loops of closed collections still pushing, so a reopen waits for them and a quit too.
     team_closing: HashMap<PathBuf, Arc<TeamSync>>,
-    // The collection and folder of each left-out repository told in this run of the app. Not kept
-    // in `Team`, which a new sign-in or role replaces.
-    told_left_out: HashSet<(PathBuf, String)>,
+    // What was told of each collection's repositories and submodules in this run of the app. Not
+    // kept in `Team`, which a new sign-in or role replaces.
+    told_left_out: HashSet<(PathBuf, String, Told)>,
     session: Entity<Persisted<Session>>,
     collections: Vec<CollectionEntry>,
     tabs: Tabs,
@@ -3728,10 +3765,13 @@ impl Workspace {
         if replaced {
             team.told.clone_from(&status.replaced);
         }
-        let left_out = match team.closing {
-            true => Vec::new(),
-            false => status.left_out.clone(),
+        let (mut folders, mut notes) = match team.closing {
+            true => Default::default(),
+            false => (status.left_out.clone(), status.submodules.clone()),
         };
+        // Each time a submodule is set back is news of its own, so once its name is gone from the
+        // status it is told again.
+        let behind = status.submodules.behind.clone();
         team.status = status;
         let settled = !rewriting(&team.status.state);
         let ask = settled && std::mem::take(&mut team.ask_renames);
@@ -3758,12 +3798,25 @@ impl Workspace {
                 root: root.to_path_buf(),
             });
         }
-        let mut folders = left_out;
-        folders.retain(|f| self.told_left_out.insert((root.to_path_buf(), f.clone())));
+        (self.told_left_out).retain(|(of, name, told)| {
+            *told != Told::Behind || of != root || behind.contains(name)
+        });
+        let mut keep_new = |names: &mut Vec<String>, told| {
+            names.retain(|n| (self.told_left_out).insert((root.to_path_buf(), n.clone(), told)));
+        };
+        keep_new(&mut folders, Told::Repository);
+        keep_new(&mut notes.left_out, Told::LeftOut);
+        keep_new(&mut notes.behind, Told::Behind);
         if !folders.is_empty() {
             cx.emit(WorkspaceEvent::TeamLeftOut {
                 root: root.to_path_buf(),
                 folders,
+            });
+        }
+        if !notes.left_out.is_empty() || !notes.behind.is_empty() {
+            cx.emit(WorkspaceEvent::TeamSubmodules {
+                root: root.to_path_buf(),
+                notes,
             });
         }
         cx.notify();

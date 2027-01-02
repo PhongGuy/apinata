@@ -14,6 +14,7 @@ use super::redact_url;
 use super::repo_lock::git_dir;
 use super::settle::{self, MoveLock, Waiting};
 use super::stream::{CancelFlag, StreamError, git_stream};
+use super::submodules;
 use super::team_tips;
 use super::write::write_timeout;
 use super::{
@@ -336,8 +337,10 @@ pub fn branches(root: &Path, opts: &GitOptions) -> Result<Vec<Branch>, GitError>
 /// or a branch gone since the listing refuse the switch before git writes anything, and so does an
 /// untracked file, ignored or not, that the branch would replace: [`SwitchError::WouldOverwrite`].
 /// A git repository of its own that the branch would write into is
-/// [`SwitchError::RepositoryInTheWay`]. A switch that stops halfway is undone, by the next
-/// call if need be, and a file that could not be removed or written is told in [`Switched::left`].
+/// [`SwitchError::RepositoryInTheWay`], and a submodule that it would replace although that may have
+/// commits of the person's is [`SwitchError::SubmoduleInTheWay`]. A switch that stops halfway is
+/// undone, by the next call if need be, and a file that could not be removed or written is told in
+/// [`Switched::left`].
 pub fn switch_branch(
     root: &Path,
     row: &Branch,
@@ -356,7 +359,7 @@ pub fn switch_branch(
             stderr: "invalid branch name".to_owned(),
         });
     }
-    ready(root, opts, Untracked::Allow)?;
+    let passed = ready(root, opts, Untracked::Allow)?;
     let full = local_ref(root, local, opts)?;
     if let Some(lock) = held_lock(root, opts, local, &Mode::Existing) {
         return Err(SwitchError::Busy { lock });
@@ -366,7 +369,7 @@ pub fn switch_branch(
         upstream: Upstream::Unchanged,
         left: None,
     };
-    let switch = strings(&[SWITCH, KEEP_IGNORED, "--", local]);
+    let switch = switch_step(local, passed);
     let to = Some(full.as_str());
     run_steps(root, opts, &Mode::Existing, None, to, vec![switch], done)
 }
@@ -660,16 +663,17 @@ pub(super) enum Untracked {
 /// The checks every switch, pull, rebase and squash makes first, after undoing a pull that
 /// was cut off: `root` is in a repository and nothing in it changed, untracked files aside when
 /// `untracked` allows them. An untracked folder that is a git repository of its own is no change
-/// either; whether the move would write into it is the caller's to check. Porcelain v1 reports the
+/// either; whether the move would write into it is the caller's to check. Nor is a submodule that
+/// the person didn't move: the move leaves its folder alone. Porcelain v1 reports the
 /// whole repository, so a change outside `root` also counts. An `add -N` path gone from disk and
 /// missing from `HEAD` is no change: git switches over it, and refuses in its own words if the
 /// target holds that path. A staged new file gone from disk (`AD`) is a change with a row in the
-/// status, so it counts.
+/// status, so it counts. Returns whether it passed over a submodule that git shows as changed.
 pub(super) fn ready(
     root: &Path,
     opts: &GitOptions,
     untracked: Untracked,
-) -> Result<(), SwitchError> {
+) -> Result<bool, SwitchError> {
     check_root(root).map_err(from_git)?;
     // A pull cut off halfway would show here as the user's own changes.
     settle_move(root, opts).map_err(from_git)?;
@@ -684,7 +688,7 @@ pub(super) fn ready(
     }
     // Only ` D` can be excused, so any other entry ends the scan before a rename's second field.
     let mut gone: Vec<&[u8]> = Vec::new();
-    let mut folders = false;
+    let (mut folders, mut submodules) = (false, Vec::new());
     for entry in status.stdout.split(|&b| b == 0).filter(|e| !e.is_empty()) {
         if untracked == Untracked::Allow && entry.starts_with(b"?? ") {
             continue;
@@ -693,23 +697,30 @@ pub(super) fn ready(
             folders = true;
             continue;
         }
+        if let Some(path) = submodules::changed(entry, root) {
+            submodules.push(path);
+            continue;
+        }
         gone.push(entry.strip_prefix(b" D ").ok_or(SwitchError::Dirty)?);
     }
     // A folder of new files looks the same in the status.
     if folders && !nested::only_repositories(root, opts).map_err(from_git)? {
         return Err(SwitchError::Dirty);
     }
-    if gone.is_empty() {
-        return Ok(());
+    if !gone.is_empty() {
+        let born = ["rev-parse", "--verify", "-q", "HEAD"];
+        let born = run::git(&born, root, opts).map_err(from_git)?;
+        let in_head = match born.status.success() {
+            true => head_paths(root, opts).ok_or(SwitchError::Dirty)?,
+            false => HashSet::new(),
+        };
+        if gone.iter().any(|path| in_head.contains(*path)) {
+            return Err(SwitchError::Dirty);
+        }
     }
-    let born = run::git(&["rev-parse", "--verify", "-q", "HEAD"], root, opts).map_err(from_git)?;
-    let in_head = match born.status.success() {
-        true => head_paths(root, opts).ok_or(SwitchError::Dirty)?,
-        false => HashSet::new(),
-    };
-    match gone.iter().any(|path| in_head.contains(*path)) {
-        true => Err(SwitchError::Dirty),
-        false => Ok(()),
+    match submodules::none_moved(&submodules, root, opts).map_err(from_git)? {
+        true => Ok(!submodules.is_empty()),
+        false => Err(SwitchError::Dirty),
     }
 }
 
@@ -734,7 +745,7 @@ pub enum SwitchError {
         paths: Vec<String>,
     },
     /// The move would put files or a submodule into this folder, which is a git repository of its
-    /// own; nothing was changed.
+    /// own and not that submodule's copy; nothing was changed.
     #[error("{}", nested::in_the_way_text("the branch", path, *submodule, *tracked))]
     RepositoryInTheWay {
         /// Relative to the repository's top folder.
@@ -743,6 +754,13 @@ pub enum SwitchError {
         submodule: bool,
         /// Whether git tracks files in the folder, so that only its `.git` has to leave.
         tracked: bool,
+    },
+    /// The move would put files in the place of this submodule or into its folder, and that, or a
+    /// submodule inside it, may have commits that the branch's version lacks; nothing was changed.
+    #[error("{}", nested::submodule_in_the_way_text("the branch", path))]
+    SubmoduleInTheWay {
+        /// Relative to the repository's top folder.
+        path: String,
     },
     /// Another git process holds the repository's lock file at `lock`.
     #[error("{}", busy_message(lock))]
@@ -852,7 +870,7 @@ pub fn switch_to_remote(
     if branch.name.starts_with('-') || branch.remote.starts_with('-') || local_dash {
         return Err(failed("invalid branch name"));
     }
-    ready(root, opts, Untracked::Allow)?;
+    let passed = ready(root, opts, Untracked::Allow)?;
     let (local, mode) = plan(root, branch, opts)?;
     // Git rewrites the tree before it notices a held HEAD.lock, so locks are checked up front.
     if let Some(lock) = held_lock(root, opts, &local, &mode) {
@@ -871,7 +889,7 @@ pub fn switch_to_remote(
         (Mode::Create, Some(tip)) => tip.trim().to_owned(),
         _ => format!("refs/heads/{local}"),
     };
-    let switch = strings(&[SWITCH, KEEP_IGNORED, "--", &local]);
+    let switch = switch_step(&local, passed);
     let set_upstream = vec![
         "branch".to_owned(),
         format!("--set-upstream-to={target}"),
@@ -1089,6 +1107,8 @@ struct Recorded {
     local: String,
     /// Where the files lie that the new branch does not have.
     gone: Vec<PathBuf>,
+    /// Whether git must leave the folders of submodules alone.
+    alone: bool,
 }
 
 impl Recorded {
@@ -1111,12 +1131,13 @@ impl Recorded {
         let gone = settle::prove(root, &lock, &local, target, opts);
         let gone = gone.map_err(|e| failed(redact_url(&e)))?;
         // After the slow check, since git replaces some of these files without a word.
-        refuse_switch(root, target, opts)?;
+        let alone = refuse_switch(root, target, opts)?;
         Ok(Some(Self {
             lock,
             top,
             local,
             gone,
+            alone,
         }))
     }
 
@@ -1134,8 +1155,11 @@ impl Recorded {
             top,
             local,
             gone,
+            alone,
         } = self;
         let target = ends.target.as_str();
+        let careful = alone.then(|| switch_step(ends.name(), true));
+        let step = careful.as_deref().unwrap_or(step);
         let id = settle::make_ref(&top, &local, target, opts).map_err(from_git)?;
         let forget = || drop(settle::drop_ref(&top, settle::MOVE_REF, &id, opts));
         // Before the look at both ends, so that nothing gets in between unseen.
@@ -1297,6 +1321,18 @@ enum Mode {
 }
 
 const SWITCH: &str = "switch";
+
+/// The step that switches to the branch `local`. With `alone` git must not move the folders of
+/// submodules along, as a setting may ask for: where one is changed, or has a copy here already, that
+/// would take a commit or an edit of the person's out of sight.
+fn switch_step(local: &str, alone: bool) -> Vec<String> {
+    let alone: &[&str] = if alone {
+        &["--no-recurse-submodules"]
+    } else {
+        &[]
+    };
+    strings(&[&[SWITCH, KEEP_IGNORED], alone, &["--", local]].concat())
+}
 
 /// Without it, git replaces an ignored file that the branch holds and says nothing.
 const KEEP_IGNORED: &str = "--no-overwrite-ignore";

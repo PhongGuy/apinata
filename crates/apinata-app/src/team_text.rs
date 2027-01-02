@@ -241,6 +241,13 @@ pub fn problem_lines(status: &TeamStatus, clashes: usize, renames: usize) -> Vec
     }
     let left_out: Vec<String> = status.left_out.iter().map(|f| escape_hidden(f)).collect();
     lines.extend(own_repositories_text(&left_out, true));
+    let mut submodules = status.submodules.clone();
+    submodules.top = escape_hidden(&submodules.top.to_string_lossy()).into();
+    for name in (submodules.left_out.iter_mut()).chain(&mut submodules.behind) {
+        *name = escape_hidden(name);
+    }
+    lines.extend(submodules.left_out_text());
+    lines.extend(submodules.behind_text());
     lines.extend(status.replaced.as_ref().map(|r| replaced_text(r.files)));
     lines
 }
